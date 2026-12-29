@@ -1,4 +1,4 @@
-import { Box, DoorOpen, Layers3, Pause, Play, RectangleHorizontal, ScanLine } from "lucide-react";
+import { Box, DoorOpen, Layers3, Pause, Play, RectangleHorizontal, ScanLine, Weight } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
@@ -616,7 +616,7 @@ export function LoadVisualizer({ container, solution, cargoItems, selectedCargoI
     { id: "side", label: "侧视", icon: ScanLine },
     { id: "door", label: "柜门", icon: DoorOpen },
     { id: "layers", label: "分层", icon: Layers3 },
-    { id: "weight", label: "重量热力", icon: ScanLine },
+    { id: "weight", label: "重量热力", icon: Weight },
   ];
 
   return (

@@ -90,6 +90,12 @@ test('shows normalized load-per-area heat colors in a top view', async () => {
   expect(screen.getByRole('button', { name: '重量热力' })).toHaveAttribute('aria-pressed', 'true');
 });
 
+test('gives the weight view a distinct icon from the side view', () => {
+  render(<LoadVisualizer container={container} solution={solution} cargoItems={cargoItems} />);
+  const iconClass = (name: string) => screen.getByRole('button', { name }).querySelector('svg')?.getAttribute('class') ?? '';
+  expect(iconClass('重量热力')).not.toBe(iconClass('侧视'));
+});
+
 
 test("filters layout by loading step and layer", async () => {
   render(<LoadVisualizer container={container} solution={solution} cargoItems={cargoItems} />);
