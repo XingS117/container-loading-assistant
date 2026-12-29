@@ -395,7 +395,7 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px r
   .workspace-grid { width: 100%; margin-top: 10px; }
   .load-visualizer { min-height: 430px; }
   .visual-controls { align-items: stretch; flex-direction: column; }
-  .view-switcher { display: grid; grid-template-columns: repeat(5, 1fr); }
+  .view-switcher { display: grid; grid-template-columns: repeat(6, 1fr); }
   .view-switcher button { min-width: 0; padding: 0 4px; }
   .view-switcher button span { display: none; }
   .step-control { justify-content: space-between; }
