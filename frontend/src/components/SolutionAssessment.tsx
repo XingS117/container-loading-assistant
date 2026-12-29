@@ -20,8 +20,15 @@ export function SolutionAssessmentPanel({solution,baseline,onFocus,print=false}:
       <div><dt>上层最大分区数</dt><dd>{d.complete?d.upper_fragment_count:'未完整评估'}</dd></div>
       <div><dt>SKU 切换</dt><dd>{d.sku_switches} 次</dd></div>
       <div><dt>估算搬运距离</dt><dd>{d.estimated_handling_distance_m} m</dd></div>
+      {solution.metrics.loaded_pieces > 0 && <div><dt>垂直重心</dt><dd>{(solution.metrics.center_of_gravity.z_mm / 10).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} cm</dd></div>}
+      {d.estimated_lift_distance_m !== undefined && <div><dt>举升货物 / 总升高</dt><dd>{d.elevated_pieces} 件 / {d.estimated_lift_distance_m} m</dd></div>}
+      {d.longitudinal_section_load_g?.length === 3 && <div><dt>柜头 / 中段 / 柜门侧估算载荷</dt><dd>{d.longitudinal_section_load_g.map(g => (g / 1000).toLocaleString('zh-CN', { maximumFractionDigits: 1 })).join(' / ')} kg</dd></div>}
       <div><dt>大空白区域</dt><dd>{d.large_void_count} 处 / {d.large_void_area_m2} m²{!d.complete?'（部分分析）':''}</dd></div>
     </dl>
+    {Boolean(solution.unloaded_reasons?.length) && <>
+      <strong>未装货物与调整建议</strong>
+      <ul>{solution.unloaded_reasons?.map(reason => <li key={reason.cargo_id + reason.code}>{reason.sku} · {reason.quantity} 件。{reason.message}{reason.suggestion}</li>)}</ul>
+    </>}
     <p>已校验硬约束：{a.hard_constraints.join('；')}。</p>
     <strong>未满足目标与待复核事项</strong>
     {a.unmet_soft_goals.length?<ul>{a.unmet_soft_goals.map((text,i)=><li key={i}>{text}</li>)}</ul>:<p>当前分析未发现额外软目标提示，仍需现场复核。</p>}

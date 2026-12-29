@@ -4,6 +4,7 @@ export interface SavedWorkspace {
   selectedProfile: SolutionProfile;
   solutionOverrides: Partial<Record<SolutionProfile, PackingSolution>>;
   lockedCargoIds: string[];
+  lockedPlacementIds?: string[];
 }
 
 export interface SavedOrder {
@@ -14,6 +15,8 @@ export interface SavedOrder {
   cargoItems: CargoInput[];
   itemGapCm: number;
   clearanceCm: number;
+  forceDoorBuffer?: boolean;
+  easyMaxUnloaded?: number;
   preferredProfile?: SolutionProfile;
   response?: PackResponse;
   workspace?: SavedWorkspace;
@@ -58,6 +61,8 @@ function validSolution(value: unknown): value is PackingSolution {
 function validOrder(value: unknown): value is SavedOrder {
   if (!record(value) || typeof value.id !== 'string' || typeof value.name !== 'string' || typeof value.savedAt !== 'string'
     || !Number.isFinite(Date.parse(value.savedAt)) || !finiteFields(value,['itemGapCm','clearanceCm']) || !record(value.container)
+    || (value.forceDoorBuffer !== undefined && typeof value.forceDoorBuffer !== 'boolean')
+    || (value.easyMaxUnloaded !== undefined && (typeof value.easyMaxUnloaded !== 'number' || !Number.isInteger(value.easyMaxUnloaded) || value.easyMaxUnloaded < 0 || value.easyMaxUnloaded > 5000))
     || typeof value.container.id !== 'string' || typeof value.container.name !== 'string'
     || !finiteFields(value.container,['inner_length_mm','inner_width_mm','inner_height_mm','door_width_mm','door_height_mm','max_payload_g'])
     || !Array.isArray(value.cargoItems) || value.cargoItems.length > 30 || !value.cargoItems.every(c => record(c) && typeof c.id === 'string' && typeof c.sku === 'string' && typeof c.name === 'string'
@@ -67,7 +72,7 @@ function validOrder(value: unknown): value is SavedOrder {
     || !Array.isArray(value.response.solutions) || value.response.solutions.length !== 3 || !value.response.solutions.every(validSolution)
     || new Set(value.response.solutions.map(s => s.profile)).size !== 3)) return false;
   if (value.workspace !== undefined && (!value.response || !record(value.workspace) || !profiles.includes(value.workspace.selectedProfile as string)
-    || !strings(value.workspace.lockedCargoIds) || !record(value.workspace.solutionOverrides)
+    || !strings(value.workspace.lockedCargoIds) || (value.workspace.lockedPlacementIds !== undefined && !strings(value.workspace.lockedPlacementIds)) || !record(value.workspace.solutionOverrides)
     || !Object.entries(value.workspace.solutionOverrides).every(([profile, solution]) => validSolution(solution) && solution.profile === profile))) return false;
   return true;
 }
@@ -95,6 +100,7 @@ export function saveOrder(order: Omit<SavedOrder, "id" | "savedAt">): SavedOrder
   const saved: SavedOrder = JSON.parse(JSON.stringify({
     id: `order_${crypto.randomUUID()}`, savedAt: new Date().toISOString(), name: order.name,
     container: order.container, cargoItems: order.cargoItems, itemGapCm: order.itemGapCm, clearanceCm: order.clearanceCm,
+    forceDoorBuffer: order.forceDoorBuffer, easyMaxUnloaded: order.easyMaxUnloaded,
     preferredProfile: order.preferredProfile, response: order.response, workspace: order.workspace, source: order.source,
   }));
   if (!validOrder(saved)) throw new Error('订单或方案数据不完整，本次未保存。');

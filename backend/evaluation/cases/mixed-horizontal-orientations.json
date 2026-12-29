@@ -1,0 +1,12 @@
+{
+  "id": "mixed-horizontal-orientations",
+  "source": {"kind": "synthetic", "evidence": "Dense floor with a square central void and four rectangles that fit in a pinwheel using both upright rotations.", "limitations": ["Synthetic geometry and weight."]},
+  "acceptance": "unreviewed",
+  "request": {
+    "container": {"id": "c", "name": "c", "inner_length_mm": 1000, "inner_width_mm": 1000, "inner_height_mm": 600, "door_width_mm": 1000, "door_height_mm": 600, "max_payload_g": 100000},
+    "cargo_items": [
+      {"id": "long", "sku": "long", "name": "long", "kind": "carton", "length_mm": 700, "width_mm": 300, "height_mm": 600, "weight_g": 12000, "quantity": 4, "allowed_orientations": ["LWH", "WLH"], "stackable": false},
+      {"id": "square", "sku": "square", "name": "square", "kind": "carton", "length_mm": 400, "width_mm": 400, "height_mm": 600, "weight_g": 4000, "quantity": 1, "allowed_orientations": ["LWH"], "fragile": true}
+    ]
+  }
+}

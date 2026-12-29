@@ -52,6 +52,8 @@ class CargoSpec(BaseModel):
     max_layers: int = Field(default=1, ge=1, le=100)
     max_top_load_g: int = Field(default=0, ge=0)
     fragile: bool = False
+    # 仅易碎整托需要显式确认散箱可以压在其顶部；普通整托保留原有口径。
+    allow_carton_on_top: bool | None = None
     must_load: bool = False
     # 卸货顺序：0 = 不指定；>0 时数字小者先卸。布局按"后卸先装"排布
     # （卸货顺序大的货物先装进柜头，先卸的靠柜门）。
@@ -99,8 +101,10 @@ class PackRequest(BaseModel):
     preferred_profile: Literal["high_fill", "stable", "easy"] = "high_fill"
     locked_placements: list[Placement] = Field(default_factory=list, max_length=5000)
     item_gap_mm: int = Field(default=0, ge=0, le=1000)
-    # 门端操作空间：可用柜长 = 柜长 - door_buffer_mm（默认 300，0=关闭）
+    # 门端操作空间：默认 300mm 软目标；force_door_buffer=True 时作为硬约束。
     door_buffer_mm: int = Field(default=300, ge=0)
+    force_door_buffer: bool = False
+    easy_max_unloaded: int = Field(default=0, ge=0, le=5000, exclude_if=lambda value: value == 0)
     # 旧版互叠参数保留用于兼容请求解析；正式方案始终使用完整支撑约束。
     enable_interstack: bool = Field(default=True)
     # 旧版互叠参数，仅用于兼容请求解析，不改变正式方案安全约束。
@@ -187,6 +191,11 @@ class LayoutDiagnostics(BaseModel):
     upper_fragment_count: int = 0
     sku_switches: int = 0
     estimated_handling_distance_m: float = 0
+    estimated_lift_distance_m: float = 0.0
+    elevated_pieces: int = 0
+    longitudinal_section_load_g: list[int] = Field(default_factory=list)
+    unload_sequence: list[str] | None = None
+    loading_sequence: list[str] | None = None
     regions: list[LayoutRegion] = Field(default_factory=list)
 
 
@@ -199,6 +208,15 @@ class SolutionAssessment(BaseModel):
     tradeoffs: list[str] = Field(default_factory=list)
     deltas: dict[str, float | None] = Field(default_factory=dict)
     limits: str
+
+
+class UnloadedCargoReason(BaseModel):
+    cargo_id: str
+    sku: str
+    quantity: int
+    code: Literal['DIMENSIONS', 'DOOR', 'DOOR_RESERVE', 'PAYLOAD', 'EASY_TRADEOFF', 'NO_POSITION_FOUND', 'MANUAL']
+    message: str
+    suggestion: str
 
 
 class PackingSolution(BaseModel):
@@ -214,6 +232,7 @@ class PackingSolution(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     identical_to: str | None = None
     assessment: SolutionAssessment | None = None
+    unloaded_reasons: list[UnloadedCargoReason] = Field(default_factory=list)
 
 
 class AIStrategyStatus(BaseModel):

@@ -1,7 +1,8 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ContainerPicker } from "./ContainerPicker";
+import { createCargo } from "../lib/cargo";
 import type { ContainerSpec } from "../types";
 
 
@@ -40,4 +41,15 @@ test("selects a standard container", async () => {
   await userEvent.click(screen.getByRole("button", { name: /40HQ/ }));
 
   expect(onSelect).toHaveBeenCalledWith(presets[1]);
+});
+
+
+test("recommends the smallest preset that fits the cargo volume and weight", () => {
+  const cargo = { ...createCargo("FIT"), quantity: 100 };
+  render(
+    <ContainerPicker presets={presets} selected={presets[0]} onSelect={() => undefined} cargoItems={[cargo]} />,
+  );
+
+  expect(within(screen.getByRole("button", { name: /20GP/ })).getByText("按当前清单建议")).toBeInTheDocument();
+  expect(within(screen.getByRole("button", { name: /40HQ/ })).queryByText("按当前清单建议")).not.toBeInTheDocument();
 });

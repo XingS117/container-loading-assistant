@@ -474,11 +474,11 @@ def test_returns_structured_validation_error():
     assert response.json()["error"]["details"]
 
 
-def test_rejects_request_body_larger_than_one_megabyte():
+def test_rejects_request_body_larger_than_four_megabytes():
     response = client.post(
         "/api/v1/pack",
         content=b"{}",
-        headers={"content-type": "application/json", "content-length": "1048577"},
+        headers={"content-type": "application/json", "content-length": "4194305"},
     )
 
     assert response.status_code == 413

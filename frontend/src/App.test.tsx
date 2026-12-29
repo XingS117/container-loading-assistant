@@ -401,3 +401,43 @@ test("loads a common preset and blocks calculation until weights are filled", as
   expect(screen.getAllByText("需补充重量").length).toBeGreaterThan(0);
   expect(screen.getByRole("button", { name: "生成装柜方案" })).toBeDisabled();
 });
+
+
+test("keeps SKU locks when recalculating with another container", async () => {
+  const cargo = { ...createCargo("LOCK"), id: "lock", quantity: 2 };
+  localStorage.setItem("container-loading-assistant-draft-v1", JSON.stringify({ containerId: preset.id, container: preset, cargoItems: [cargo], itemGapCm: 0, clearanceCm: 0 }));
+  const packed = (offset = 0) => ({
+    ...response,
+    solutions: response.solutions.map((solution) => ({
+      ...solution,
+      placements: [0, 1].map((index) => ({ id: `lock-${index}`, cargo_id: "lock", instance_index: index, x_mm: index * 600 + offset, y_mm: 0, z_mm: 0, length_mm: 600, width_mm: 400, height_mm: 400, rotation: "LWH" as const, weight_g: 18000, step: 1 })),
+      loaded_counts: { lock: 2 },
+      unloaded_counts: { lock: 0 },
+      metrics: { ...solution.metrics, loaded_pieces: 2 },
+    })),
+  });
+  let packCalls = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (url === "/api/v1/layout/review") {
+      const { placements } = JSON.parse(init?.body as string);
+      return new Response(JSON.stringify({ valid: true, errors: [], placements, zones: [], metrics: { ...packed().solutions[0].metrics, loaded_pieces: placements.length } }));
+    }
+    if (url === "/api/v1/pack/jobs") return new Response(JSON.stringify(++packCalls === 1 ? packed() : packed(100)));
+    return new Response(JSON.stringify([preset, secondPreset]));
+  });
+  render(<App />);
+  await screen.findByRole("button", { name: /20GP/ });
+  await userEvent.click(screen.getByRole("button", { name: "生成装柜方案" }));
+  await screen.findByText("方案比较");
+  await userEvent.click(await screen.findByRole("button", { name: "编辑布局" }));
+  await userEvent.click(screen.getByRole("button", { name: "LOCK · 第 1 件" }));
+  await userEvent.click(screen.getByRole("button", { name: "移出选中单件" }));
+  await userEvent.click(screen.getByRole("button", { name: "LOCK · 第 2 件" }));
+  await userEvent.click(screen.getByRole("button", { name: "锁定该 SKU" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "应用调整" })).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", { name: "应用调整" }));
+  await userEvent.selectOptions(screen.getByLabelText("重算柜型"), "40hq");
+  await userEvent.click(screen.getByRole("button", { name: "确认重算" }));
+  await waitFor(() => expect(packCalls).toBe(2));
+  expect(loadSavedOrders()[0].workspace?.lockedCargoIds).toEqual(["lock"]);
+});

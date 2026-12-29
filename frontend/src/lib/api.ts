@@ -27,6 +27,7 @@ function cargoPayload(cargoItems: CargoInput[]) {
     max_layers: item.stackable ? item.max_layers : 1,
     max_top_load_g: item.stackable || item.kind === "pallet" ? Math.round(item.max_top_load_kg * 1000) : 0,
     fragile: item.fragile,
+    allow_carton_on_top: item.kind === "pallet" ? Boolean(item.allow_carton_on_top) : false,
     must_load: item.must_load,
     unload_order: item.unload_order ?? 0,
   }));
@@ -90,6 +91,8 @@ export async function packOrder(
   preferredProfile: SolutionProfile = "high_fill",
   lockedPlacements: import("../types").Placement[] = [],
   onPhase?: (phase: CalculationPhase) => void,
+  forceDoorBuffer = false,
+  easyMaxUnloaded = 0,
 ): Promise<PackResponse> {
   const validationError = validateCargo(cargoItems);
   if (validationError) throw new Error(validationError);
@@ -116,6 +119,8 @@ export async function packOrder(
         container,
         item_gap_mm: Math.round(itemGapCm * 10),
         preferred_profile: preferredProfile,
+        force_door_buffer: forceDoorBuffer,
+        easy_max_unloaded: easyMaxUnloaded,
         locked_placements: lockedPlacements,
         cargo_items: cargoPayload(cargoItems),
       }),
@@ -157,11 +162,20 @@ export async function reviewLayout(
   cargoItems: CargoInput[],
   placements: Placement[],
   itemGapCm: number,
+  forceDoorBuffer = false,
+  solutionProfile?: SolutionProfile,
 ): Promise<LayoutReviewResponse> {
   const response = await fetch("/api/v1/layout/review", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ container, item_gap_mm: Math.round(itemGapCm * 10), cargo_items: cargoPayload(cargoItems), placements }),
+    body: JSON.stringify({
+      container,
+      item_gap_mm: Math.round(itemGapCm * 10),
+      force_door_buffer: forceDoorBuffer,
+      solution_profile: solutionProfile,
+      cargo_items: cargoPayload(cargoItems),
+      placements,
+    }),
   });
   const payload = await readJsonResponse<LayoutReviewResponse & { error?: { message?: string } }>(response, "布局检查返回了无效响应");
   if (!response.ok) throw new Error(payload.error?.message ?? "布局检查失败，请稍后重试");

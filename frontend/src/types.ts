@@ -38,6 +38,7 @@ export interface CargoInput {
   max_layers: number;
   max_top_load_kg: number;
   fragile: boolean;
+  allow_carton_on_top?: boolean;
   must_load: boolean;
   unload_order: number;
 }
@@ -116,6 +117,11 @@ export interface LayoutDiagnostics {
   upper_fragment_count: number;
   sku_switches: number;
   estimated_handling_distance_m: number;
+  estimated_lift_distance_m?: number;
+  elevated_pieces?: number;
+  longitudinal_section_load_g?: number[];
+  unload_sequence?: string[] | null;
+  loading_sequence?: string[] | null;
   regions: LayoutRegion[];
 }
 
@@ -128,6 +134,15 @@ export interface SolutionAssessment {
   tradeoffs: string[];
   deltas: Record<string, number | null>;
   limits: string;
+}
+
+export interface UnloadedCargoReason {
+  cargo_id: string;
+  sku: string;
+  quantity: number;
+  code: string;
+  message: string;
+  suggestion: string;
 }
 
 export interface PackingSolution {
@@ -143,6 +158,7 @@ export interface PackingSolution {
   warnings: string[];
   identical_to: SolutionProfile | null;
   assessment?: SolutionAssessment | null;
+  unloaded_reasons?: UnloadedCargoReason[];
 }
 
 export interface AIStrategyStatus {
@@ -177,6 +193,7 @@ export interface PackResponse {
 
 export interface LayoutReviewResponse {
   diagnostics?: LayoutDiagnostics | null;
+  unloaded_reasons?: UnloadedCargoReason[];
   placements?: Placement[];
   valid: boolean;
   errors: Array<{ code: string; message: string; placement_ids: string[] }>;

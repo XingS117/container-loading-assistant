@@ -1,4 +1,4 @@
-import { buildLoadingWorksheet } from '../lib/loadingWorksheet';
+import { buildLoadingWorksheet, loadingSequenceFromUnload } from '../lib/loadingWorksheet';
 import type { CargoInput, PackingSolution } from '../types';
 
 interface Props {
@@ -9,12 +9,16 @@ interface Props {
 }
 
 export function LoadingWorksheet({ solution, cargoItems, clearanceMm, print = false }: Props) {
-  const rows = buildLoadingWorksheet(solution.placements, cargoItems, clearanceMm);
+  const diagnostics = solution.assessment?.diagnostics;
+  const loadingSequence = diagnostics?.loading_sequence
+    ?? loadingSequenceFromUnload(solution.placements, diagnostics?.unload_sequence);
+  const rows = buildLoadingWorksheet(solution.placements, cargoItems, clearanceMm, loadingSequence);
   if (!rows.length) return <p className="worksheet-empty">当前方案没有已装货物，暂无作业单。</p>;
   const issueCount = rows.filter(row => row.issues.length > 0).length;
   return <section className={`loading-worksheet${print ? ' loading-worksheet--print' : ''}`} aria-label={`${solution.name}仓库作业单`}>
     <div className="worksheet-guide">
       <p><strong>按步骤装载，同一步内按表格从上往下执行。</strong>本表仅对应「{solution.name}」，共 {rows.length} 件；三种方案是备选方案，请选定一份执行。</p>
+      {solution.assessment?.diagnostics.unload_sequence?.length ? <p><strong>卸货顺序：</strong>{solution.assessment.diagnostics.unload_sequence.map(id => rows.find(row => row.placement.id === id)?.label ?? id).join(' → ')}</p> : <p>卸货顺序需要按现场通道、叉车和临时移货条件复核。</p>}
       <p>位置 X / Y / Z（cm）指货物靠近原点的底角：X 从柜头向柜门，Y 对应俯视图上边至下边，Z 从柜底向上。摆放尺寸沿柜长 × 柜宽 × 柜高，原始货物尺寸不变。</p>
       <p>固定检查：装载前确认防滑与填隙材料，装载后逐区确认防移位、绑扎和柜门净空；具体固定方式由现场根据包装与运输条件确定。</p>
       <small>重件提醒阈值为单件 25 kg，仅提示确认搬运方式，不是安全或法规标准。</small>

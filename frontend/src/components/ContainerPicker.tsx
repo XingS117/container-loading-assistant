@@ -2,18 +2,23 @@ import { Box, PencilRuler, SlidersHorizontal } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import type { ContainerSpec } from "../types";
+import type { CargoInput } from "../types";
 
 interface Props {
   presets: ContainerSpec[];
   selected: ContainerSpec | null;
   onSelect: (container: ContainerSpec) => void;
+  cargoItems?: CargoInput[];
 }
 
 function dimensionText(container: ContainerSpec): string {
   return `${(container.inner_length_mm / 1000).toFixed(2)} × ${(container.inner_width_mm / 1000).toFixed(2)} × ${(container.inner_height_mm / 1000).toFixed(2)} m`;
 }
 
-export function ContainerPicker({ presets, selected, onSelect }: Props) {
+export function ContainerPicker({ presets, selected, onSelect, cargoItems = [] }: Props) {
+  const requestedVolume = cargoItems.reduce((sum, cargo) => sum + cargo.length_cm * cargo.width_cm * cargo.height_cm * cargo.quantity, 0);
+  const requestedWeight = cargoItems.reduce((sum, cargo) => sum + (cargo.weight_kg ?? 0) * cargo.quantity, 0);
+  const recommendedId = presets.find(item => item.inner_length_mm * item.inner_width_mm * item.inner_height_mm / 1_000 >= requestedVolume * 1.12 && item.max_payload_g / 1000 >= requestedWeight * 1.05)?.id;
   const [custom, setCustom] = useState<ContainerSpec>({
     id: "custom",
     name: "自定义柜型",
@@ -56,6 +61,7 @@ export function ContainerPicker({ presets, selected, onSelect }: Props) {
             <span className="container-name">{container.name}</span>
             <span className="container-dimensions">{dimensionText(container)}</span>
             <span className="container-payload">载重 {(container.max_payload_g / 1_000_000).toFixed(1)} t</span>
+            {recommendedId === container.id && <span className="container-recommend">按当前清单建议</span>}
           </button>
         ))}
         <button

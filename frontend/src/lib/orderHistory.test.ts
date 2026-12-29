@@ -27,6 +27,11 @@ test('stores complete independent snapshots including overrides, locks, remainin
   expect(loadSavedOrders()).toEqual([]);
 });
 
+test('keeps the forced door reserve and allowed reduction with the saved order', () => {
+  saveOrder({ ...order, forceDoorBuffer: true, easyMaxUnloaded: 2 });
+  expect(loadSavedOrders()[0]).toMatchObject({ forceDoorBuffer: true, easyMaxUnloaded: 2 });
+});
+
 test('quota failures and full history do not overwrite earlier versions', () => {
   saveOrder(order); const before = localStorage.getItem(key);
   const write = vi.spyOn(Storage.prototype,'setItem').mockImplementation(() => {throw new DOMException('full','QuotaExceededError');});

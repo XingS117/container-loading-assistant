@@ -99,7 +99,7 @@ def revision() -> dict:
 
 
 def run_suite(cases, budget_s=15, timeout_s=45, repeats=2) -> dict:
-    report = {'schema_version':1, 'created_at':datetime.now(timezone.utc).isoformat(),
+    report = {'schema_version':2, 'created_at':datetime.now(timezone.utc).isoformat(),
               'revision':revision(), 'environment':environment(),
               'settings':{'budget_s':budget_s, 'timeout_s':timeout_s, 'repeats':repeats}, 'cases':[]}
     for case in cases:

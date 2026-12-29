@@ -4,6 +4,7 @@ WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json tsconfig.app.json ./
 COPY frontend ./frontend
+COPY scripts ./scripts
 RUN pnpm install --frozen-lockfile
 ARG VITE_UMAMI_SCRIPT_URL
 ARG VITE_UMAMI_WEBSITE_ID

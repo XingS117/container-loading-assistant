@@ -21,7 +21,7 @@ test('removes only the selected piece, settles above, shows unloaded counts and 
   await userEvent.click(screen.getByRole('button', {name:'移出选中单件'}));
   await waitFor(() => expect(screen.queryByRole('button', {name:'A · 第 1 件'})).not.toBeInTheDocument());
   expect(screen.getByText('A：未装 1 / 2 件')).toBeInTheDocument();
-  expect(reviewLayout).toHaveBeenCalledWith(container, [{...cargo,quantity:2}], [expect.objectContaining({id:'a-1',z_mm:0})], 0);
+  expect(reviewLayout).toHaveBeenCalledWith(container, [{...cargo,quantity:2}], [expect.objectContaining({id:'a-1',z_mm:0})], 0, false, 'easy');
   await userEvent.click(screen.getByRole('button', {name:'撤销'}));
   await userEvent.click(screen.getByRole('button', {name:'A · 第 2 件'}));
   expect(screen.getByLabelText('Z 高度 cm')).toHaveValue(40);
@@ -44,6 +44,21 @@ test('cannot remove must-load or locked cargo, and server rejection keeps the pi
   expect(screen.getByRole('button', {name:'撤销'})).toBeDisabled();
 });
 
+test('locks one placement independently from the rest of its SKU', async () => {
+  const apply = vi.fn();
+  const pair = { ...solution, placements: [...solution.placements, { ...solution.placements[0], id: 'a-1', instance_index: 1, x_mm: 900 }] };
+  render(<LayoutWorkbench solution={pair} container={container} cargoItems={[{ ...cargo, quantity: 2 }]} itemGapCm={0} onApply={apply} onClose={() => {}} />);
+  await userEvent.click(screen.getByRole('button', { name: 'A · 第 1 件' }));
+  await userEvent.click(screen.getByRole('button', { name: '锁定当前单件' }));
+  expect(screen.getByLabelText('X 柜长 cm')).toBeDisabled();
+  await userEvent.click(screen.getByRole('button', { name: 'A · 第 2 件' }));
+  expect(screen.getByLabelText('X 柜长 cm')).toBeEnabled();
+  await userEvent.click(screen.getByRole('button', { name: '锁定该 SKU' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: '应用调整' })).toBeEnabled());
+  await userEvent.click(screen.getByRole('button', { name: '应用调整' }));
+  expect(apply).toHaveBeenCalledWith(expect.any(Object), expect.any(Set), expect.any(Set));
+});
+
 test('swaps two sparse instances and leaves the original positions when server rejects', async () => {
   const other = {...cargo,id:'b',sku:'B'};
   const second = {...solution.placements[0],id:'b-7',cargo_id:'b',instance_index:7,x_mm:1400};
@@ -53,7 +68,7 @@ test('swaps two sparse instances and leaves the original positions when server r
   await userEvent.selectOptions(screen.getByLabelText('交换对象'), 'b-7');
   await userEvent.click(screen.getByRole('button', {name:'交换两件位置'}));
   await waitFor(() => expect(screen.getByLabelText('X 柜长 cm')).toHaveValue(140));
-  expect(reviewLayout).toHaveBeenCalledWith(container,[cargo,other],[expect.objectContaining({id:'a-0',x_mm:1400}),expect.objectContaining({id:'b-7',x_mm:0})],0);
+  expect(reviewLayout).toHaveBeenCalledWith(container,[cargo,other],[expect.objectContaining({id:'a-0',x_mm:1400}),expect.objectContaining({id:'b-7',x_mm:0})],0, false, 'easy');
   vi.mocked(reviewLayout).mockResolvedValue({...valid,valid:false,errors:[{code:'TOP_LOAD_EXCEEDED',message:'承重超限',placement_ids:[]}],metrics:null});
   await userEvent.click(screen.getByRole('button', {name:'交换两件位置'}));
   expect(await screen.findByRole('alert')).toHaveTextContent('承重超限');
@@ -80,7 +95,7 @@ test('relocates a bottom box, settles its upper box and undoes the complete oper
   await userEvent.click(screen.getByRole('button', { name: '移动货物' }));
   await userEvent.click(screen.getByRole('button', { name: '模拟搬移' }));
   await waitFor(() => expect(screen.getByLabelText('X 柜长 cm')).toHaveValue(140));
-  expect(reviewLayout).toHaveBeenCalledWith(container, [cargo], [expect.objectContaining({ x_mm: 1400, z_mm: 0 }), expect.objectContaining({ x_mm: 0, z_mm: 0 })], 0);
+  expect(reviewLayout).toHaveBeenCalledWith(container, [cargo], [expect.objectContaining({ x_mm: 1400, z_mm: 0 }), expect.objectContaining({ x_mm: 0, z_mm: 0 })], 0, false, 'easy');
   expect(screen.getByText(/原货位 1 件货物已向下归位/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: '撤销' }));
   await userEvent.click(screen.getByRole('button', { name: 'A · 第 2 件' }));
@@ -94,7 +109,7 @@ test('edits any profile, reviews exact draft and applies authoritative metrics',
   fireEvent.change(screen.getByLabelText('X 柜长 cm'), { target: { value: '50' } });
   await userEvent.click(screen.getByRole('button', { name: '预览坐标' }));
   await waitFor(() => expect(screen.getByRole('button', { name: '撤销' })).toBeEnabled());
-  await waitFor(() => expect(reviewLayout).toHaveBeenCalledWith(container, [cargo], [expect.objectContaining({ x_mm: 500 })], 2));
+  await waitFor(() => expect(reviewLayout).toHaveBeenCalledWith(container, [cargo], [expect.objectContaining({ x_mm: 500 })], 2, false, 'easy'));
   await waitFor(() => expect(screen.getByRole('button', { name: '应用调整' })).toBeEnabled());
   await userEvent.click(screen.getByRole('button', { name: '应用调整' }));
   expect(apply).toHaveBeenCalledWith(expect.objectContaining({ profile: 'easy', placements: [expect.objectContaining({ x_mm: 500 })], metrics: valid.metrics }), expect.any(Set));

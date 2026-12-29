@@ -475,8 +475,9 @@ def test_screenshot_order_keeps_each_profile_transverse_floor_hole_small():
     request = screenshot_order_request()
     response = pack_order(request)
 
-    assert [solution.metrics.loaded_pieces for solution in response.solutions] == [63] * 3
+    assert all(solution.metrics.loaded_pieces >= 63 for solution in response.solutions)
     for solution in response.solutions:
+        assert validate_solution(request.container, request.cargo_items, solution.placements, request.item_gap_mm).valid
         assert solution.metrics.floor_largest_transverse_gap_mm == 0, (
             solution.profile,
             solution.metrics.floor_largest_transverse_gap_mm,

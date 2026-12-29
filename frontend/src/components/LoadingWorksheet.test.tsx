@@ -44,3 +44,16 @@ test('does not create a usable checklist for an empty layout', () => {
   expect(screen.queryByRole('table')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('纸面复核签名')).not.toBeInTheDocument();
 });
+
+test('uses the loading sequence supplied by the reviewed solution for row order', () => {
+  const second = { ...placement, id: 'a-1', instance_index: 1, z_mm: 400 };
+  const ordered = {
+    ...solution,
+    placements: [second, placement],
+    assessment: { diagnostics: { loading_sequence: ['a-0', 'a-1'] } },
+  } as unknown as PackingSolution;
+  render(<LoadingWorksheet solution={ordered} cargoItems={[cargo]} clearanceMm={0} />);
+  const rows = within(screen.getByRole('table', { name: '重心稳妥逐件作业表' })).getAllByRole('row');
+  expect(rows[2].textContent).toContain('第 1 件');
+  expect(rows[3].textContent).toContain('第 2 件');
+});

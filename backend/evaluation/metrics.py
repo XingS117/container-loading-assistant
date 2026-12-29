@@ -66,7 +66,8 @@ def geometry_metrics(request: PackRequest, placements: list[Placement]) -> dict:
 
 def summarize_solution(request: PackRequest, solution: PackingSolution) -> dict:
     pieces = solution.placements
-    validation = validate_solution(request.container, request.cargo_items, pieces, item_gap_mm=request.item_gap_mm)
+    validation = validate_solution(request.container, request.cargo_items, pieces, item_gap_mm=request.item_gap_mm,
+                                   door_buffer_mm=request.door_buffer_mm, force_door_buffer=request.force_door_buffer)
     errors = {issue.code for issue in validation.errors}
     counts = Counter(p.cargo_id for p in pieces)
     expected_loaded = {item.id: counts[item.id] for item in request.cargo_items}
@@ -75,6 +76,9 @@ def summarize_solution(request: PackRequest, solution: PackingSolution) -> dict:
         errors.add('COUNT_MISMATCH')
     if len({p.id for p in pieces}) != len(pieces):
         errors.add('DUPLICATE_ID')
+    by_id = {piece.id: piece.model_dump(exclude={'step'}) for piece in pieces}
+    if any(by_id.get(piece.id) != piece.model_dump(exclude={'step'}) for piece in request.locked_placements):
+        errors.add('LOCKED_POSITION_CHANGED')
     metrics = solution.metrics
     if metrics.loaded_pieces != len(pieces) or metrics.loaded_weight_g != sum(p.weight_g for p in pieces):
         errors.add('METRIC_MISMATCH')
@@ -92,6 +96,9 @@ def summarize_solution(request: PackRequest, solution: PackingSolution) -> dict:
         'volume_utilization_pct': metrics.volume_utilization_pct,
         'length_imbalance_pct': metrics.length_imbalance_pct,
         'width_imbalance_pct': metrics.width_imbalance_pct,
+        'center_of_gravity_z_mm': metrics.center_of_gravity.z_mm,
+        'estimated_handling_distance_m': round(sum(2 * (request.container.inner_length_mm - p.x_mm - p.length_mm / 2) for p in pieces) / 1000, 4),
+        'estimated_lift_distance_m': round(sum(p.z_mm - request.container.clearance_mm for p in pieces) / 1000, 4),
         'loading_steps': metrics.loading_steps, 'cargo_zones': metrics.cargo_zones,
         'floor_largest_gap_mm': metrics.floor_largest_gap_mm,
         'floor_largest_transverse_gap_mm': metrics.floor_largest_transverse_gap_mm,
