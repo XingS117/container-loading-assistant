@@ -17,9 +17,23 @@ export function orientationLabel(rotation: Orientation): string {
   return `${names[rotation[0]]}沿柜长，${names[rotation[1]]}沿柜宽，${names[rotation[2]]}朝上`;
 }
 
-export function buildLoadingWorksheet(placements: Placement[], cargoItems: CargoInput[], clearanceMm: number): LoadingWorksheetRow[] {
+export function loadingSequenceFromUnload(placements: Placement[], unloadSequence?: string[] | null): string[] | undefined {
+  if (!unloadSequence?.length) return undefined;
+  const rank = new Map([...unloadSequence].reverse().map((id, index) => [id, index]));
+  return [...placements]
+    .sort((left, right) => left.step - right.step || (rank.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right.id) ?? Number.MAX_SAFE_INTEGER) || left.id.localeCompare(right.id))
+    .map(placement => placement.id);
+}
+
+export function buildLoadingWorksheet(placements: Placement[], cargoItems: CargoInput[], clearanceMm: number, loadingSequence?: string[] | null): LoadingWorksheetRow[] {
   const cargoById = new Map(cargoItems.map(c => [c.id, c]));
-  const ordered = [...placements].sort((a, b) => a.step - b.step || a.z_mm - b.z_mm || a.x_mm - b.x_mm || a.y_mm - b.y_mm || a.id.localeCompare(b.id));
+  const sequenceRank = loadingSequence ? new Map(loadingSequence.map((id, index) => [id, index])) : new Map<string, number>();
+  const ordered = [...placements].sort((a, b) => {
+    const rankA = sequenceRank.get(a.id);
+    const rankB = sequenceRank.get(b.id);
+    if (rankA !== undefined && rankB !== undefined && rankA !== rankB) return rankA - rankB;
+    return a.step - b.step || a.z_mm - b.z_mm || a.x_mm - b.x_mm || a.y_mm - b.y_mm || a.id.localeCompare(b.id);
+  });
   const order = new Map(ordered.map((p, i) => [p.id, i]));
   const topSurfaces = new Map<number, Placement[]>();
   for (const p of ordered) {
@@ -51,6 +65,7 @@ export function buildLoadingWorksheet(placements: Placement[], cargoItems: Cargo
     if (cargo?.fragile) notes.push('易碎：轻放、防冲击，复核包装保护');
     if (cargo?.kind === 'carton' && (!cargo.stackable || cargo.fragile)) notes.push('顶部禁压');
     if (cargo?.kind === 'pallet' && !cargo.stackable) notes.push('上方不可叠放整托');
+    if (cargo?.kind === 'pallet' && cargo.fragile && !cargo.allow_carton_on_top) notes.push('未经确认不得在易碎整托顶部放散箱');
     if (cargo?.unload_order) notes.push(`卸货批次 ${cargo.unload_order}`);
     return {
       placement: p, label: label(p),

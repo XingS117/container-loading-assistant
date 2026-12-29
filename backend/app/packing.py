@@ -28,8 +28,9 @@ from .models import (
     Zone,
 )
 from .validator import ValidationResult, validate_solution
-from .fixed_regions import FloorRect, subtract_rect
-from .loading_sequence import regenerate_loading_steps
+from .fixed_regions import FloorRect
+from .loading_sequence import MAX_ACCESS_PIECES, regenerate_loading_steps
+from .solution_selection import recommend
 
 
 class PackingFailure(Exception):
@@ -51,6 +52,13 @@ _packing_deadline: ContextVar[float | None] = ContextVar(
     "packing_deadline",
     default=None,
 )
+_packing_incumbent: ContextVar[list[Placement] | None] = ContextVar('packing_incumbent', default=None)
+
+
+def _retain_incumbent(placements: list[Placement]) -> None:
+    saved = _packing_incumbent.get()
+    if saved is not None and len(placements) > len(saved):
+        saved[:] = placements
 
 
 def _check_packing_budget() -> None:
@@ -81,10 +89,36 @@ LAYOUT_ADVICE: dict[str, str] = {
     "FRAGILE_STACKING": "易碎货物上方不能叠放其他货物，请移除其上方的货物或关闭“可叠”",
     "MAX_LAYERS_EXCEEDED": "货物堆叠层数超过限制，请调大“最大层数”或减少数量",
     "TOP_LOAD_EXCEEDED": "货物顶部承重不足，请调大“顶部承重”或减少该位置货物数量",
+    "FRAGILE_PALLET_TOP": "易碎整托顶部不能直接放散箱，请分开放置或明确确认该整托顶部可承重",
+    "UNLOAD_ORDER_CONFLICT": "后卸货物挡住了先卸货物，请调整卸货顺序或货物位置",
+    "UNLOAD_ORDER_UNVERIFIED": "订单件数超过逐件卸货校验范围，请拆分订单或由人工复核卸货顺序",
+    "DOOR_BUFFER_VIOLATION": "货物进入必须保留的柜门操作空间，请关闭强制预留或调整方案",
 }
 
 SOFT_LAYOUT_FALLBACK_WARNING = "未完全满足上层连续集中要求，当前为次优方案，请现场复核"
 PROFILE_NAMES = ("high_fill", "stable", "easy")
+
+
+def _validate_request_layout(
+    request: PackRequest,
+    placements: list[Placement],
+    *,
+    cargo_items: list[CargoSpec] | None = None,
+    support_coverage_min: float = 1.0,
+    overhang_ratio_max: float = 0.0,
+) -> ValidationResult:
+    return validate_solution(
+        request.container,
+        request.cargo_items if cargo_items is None else cargo_items,
+        placements,
+        item_gap_mm=request.item_gap_mm,
+        support_coverage_min=support_coverage_min,
+        overhang_ratio_max=overhang_ratio_max,
+        door_buffer_mm=request.door_buffer_mm,
+        force_door_buffer=request.force_door_buffer,
+        # 自动生成只卡物理约束；超过分析上限的卸货顺序在方案警告中标注。
+        require_unload_verification=False,
+    )
 
 
 def _request_for_profile(
@@ -850,7 +884,10 @@ def _merge_pallet_cartons(
     merged: list[CompositeUnit | StackUnit] = []
     remaining: list[StackUnit] = cartons
     for pallet in pallets:
-        if pallet.cargo.max_top_load_g <= 0:
+        if pallet.cargo.max_top_load_g <= 0 or (
+            pallet.cargo.fragile
+            and pallet.cargo.allow_carton_on_top is not True
+        ):
             merged.append(pallet)
             continue
         gap = request.item_gap_mm
@@ -1121,12 +1158,7 @@ def _bounded_pallet_layout_candidate(
                     default=0,
                 ) > door_limit:
                     continue
-                if not validate_solution(
-                    request.container,
-                    request.cargo_items,
-                    placements,
-                    item_gap_mm=request.item_gap_mm,
-                ).valid:
+                if not _validate_request_layout(request, placements).valid:
                     continue
                 quality = _layout_quality(request, placements)
                 if quality.floor_largest_transverse_gap_mm > 400:
@@ -1329,12 +1361,7 @@ def _compact_floor_candidate(
     ):
         return None
     placements = _expand_stacks(request, candidate, profile)
-    if not validate_solution(
-        request.container,
-        request.cargo_items,
-        placements,
-        item_gap_mm=request.item_gap_mm,
-    ).valid:
+    if not _validate_request_layout(request, placements).valid:
         return None
     return candidate
 
@@ -2438,12 +2465,7 @@ def _same_sku_band_layout(
             return None
 
     placements = _expand_stacks(request, final_stacks, "high_fill")
-    validation = validate_solution(
-        request.container,
-        request.cargo_items,
-        placements,
-        item_gap_mm=gap,
-    )
+    validation = _validate_request_layout(request, placements)
     if not validation.valid:
         return None
     return final_stacks
@@ -2950,12 +2972,7 @@ def _mixed_floor_band_layout(
             ]
 
     placements = _expand_stacks(request, final_stacks, "high_fill")
-    validation = validate_solution(
-        request.container,
-        request.cargo_items,
-        placements,
-        item_gap_mm=gap,
-    )
+    validation = _validate_request_layout(request, placements)
     if not validation.valid:
         return None
     return final_stacks
@@ -3286,12 +3303,7 @@ def _generic_floor_band_layout(
                 if completed is None:
                     continue
                 placements = _expand_stacks(request, completed, "high_fill")
-                validation = validate_solution(
-                    request.container,
-                    request.cargo_items,
-                    placements,
-                    item_gap_mm=gap,
-                )
+                validation = _validate_request_layout(request, placements)
                 if not validation.valid:
                     continue
                 score = _layout_quality_score(
@@ -3471,12 +3483,7 @@ def _shelf_mixed_floor_layout(
             if completed is None:
                 continue
             placements = _expand_stacks(request, completed, "high_fill")
-            validation = validate_solution(
-                request.container,
-                request.cargo_items,
-                placements,
-                item_gap_mm=gap,
-            )
+            validation = _validate_request_layout(request, placements)
             if not validation.valid:
                 continue
             profile_name = {
@@ -3797,12 +3804,7 @@ def _optimized_shelf_mixed_floor_layout(
             if completed is None:
                 continue
             placements = _expand_stacks(request, completed, "high_fill")
-            validation = validate_solution(
-                request.container,
-                request.cargo_items,
-                placements,
-                item_gap_mm=gap,
-            )
+            validation = _validate_request_layout(request, placements)
             if not validation.valid:
                 continue
             profile_name = {
@@ -4134,12 +4136,7 @@ def _pure_pallet_floor_first_layout(
                         break
                 else:
                     placements = _expand_stacks(request, final_stacks, "high_fill")
-                    validation = validate_solution(
-                        request.container,
-                        request.cargo_items,
-                        placements,
-                        item_gap_mm=gap,
-                    )
+                    validation = _validate_request_layout(request, placements)
                     if not validation.valid:
                         continue
                     quality_ok = _upper_layout_quality_ok(request, placements)
@@ -4175,11 +4172,15 @@ def _pure_pallet_floor_first_layout(
                         -abs(upper_center - center_x),
                         -component_count,
                     )
-                    candidates.append((score, final_stacks))
+                    candidates.append((score, final_stacks, quality_ok))
 
     if not candidates:
         return None
-    return max(candidates, key=lambda candidate: candidate[0])[1]
+    upper_quality_candidates = [
+        candidate for candidate in candidates if candidate[2]
+    ]
+    pool = upper_quality_candidates or candidates
+    return max(pool, key=lambda candidate: candidate[0])[1]
 
 
 def _layer_layout(
@@ -4958,13 +4959,6 @@ def _try_region_layouts(
     return _shelf_layout(request, units)
 
 
-EASY_MAX_DROP_RATIO = 0.05
-
-
-def _easy_drop_limit(reference_count: int) -> int:
-    return max(1, round(reference_count * EASY_MAX_DROP_RATIO))
-
-
 def _trim_optional_piece(units: list[StackUnit | CompositeUnit]) -> list[StackUnit | CompositeUnit] | None:
     """Remove one optional carton piece without deleting a required stack."""
     candidates = sorted(
@@ -5050,8 +5044,8 @@ def _easy_region_layout(
         if candidate is None or not _easy_pallets_satisfied(request, units, candidate):
             return None
         loaded_count = len(_expand_stacks(request, candidate, "easy"))
-        return candidate if loaded_count <= reference_count else None
-    drop_limit = _easy_drop_limit(reference_count)
+        return candidate if 0 <= reference_count - loaded_count <= request.easy_max_unloaded else None
+    drop_limit = min(request.easy_max_unloaded, reference_count - 1)
     candidates: list[tuple[int, list[PackedStack]]] = []
     current_units = list(units)
     for drop_count in range(drop_limit + 1):
@@ -5314,21 +5308,15 @@ def _build_solution(
             remapped.append(item.model_copy(update={"instance_index": index, "id": placement_id}))
         generated = remapped
     placements = list(fixed_placements or []) + generated
-    validation = validate_solution(
-        request.container,
-        request.cargo_items,
+    validation = _validate_request_layout(
+        request,
         placements,
-        item_gap_mm=request.item_gap_mm,
         support_coverage_min=support_coverage_min,
         overhang_ratio_max=overhang_ratio_max,
     )
     if not validation.valid:
         _raise_for_invalid_layout(validation)
-    if fixed_placements:
-        placements = regenerate_loading_steps(placements)
-    else:
-        step_numbers = {value: index + 1 for index, value in enumerate(sorted({p.step for p in placements}))}
-        placements = [p.model_copy(update={"step": step_numbers[p.step]}) for p in placements]
+    placements = regenerate_loading_steps(placements, profile, request.cargo_items)
     loaded = Counter(item.cargo_id for item in placements)
     loaded_counts = {item.id: loaded[item.id] for item in request.cargo_items}
     unloaded_counts = {
@@ -5342,6 +5330,13 @@ def _build_solution(
         "easy": "易操作",
     }
     warnings = []
+    if len(placements) > MAX_ACCESS_PIECES and len(
+        {item.unload_order for item in request.cargo_items if item.unload_order > 0}
+    ) > 1:
+        warnings.append(
+            f"本方案共 {len(placements)} 件，超过 {MAX_ACCESS_PIECES} 件的逐件直线卸货校验范围，"
+            "卸货顺序未验证，请按货区现场复核"
+        )
     if request.door_buffer_mm > 0:
         warnings.append(f"柜门预留操作空间 {request.door_buffer_mm}mm")
         max_end = max(
@@ -5472,12 +5467,7 @@ def _validated_candidate(
     placements = _expand_stacks(request, stacks, profile)
     if not _required_satisfied(request, stacks):
         return None
-    validation = validate_solution(
-        request.container,
-        request.cargo_items,
-        placements,
-        item_gap_mm=request.item_gap_mm,
-    )
+    validation = _validate_request_layout(request, placements)
     if not validation.valid:
         return None
     if expected_counts is not None:
@@ -5577,12 +5567,7 @@ def _select_ai_coordinate_candidate(
         for cargo in request.cargo_items:
             if cargo.must_load and candidate_counts[cargo.id] < cargo.quantity:
                 return None
-    validation = validate_solution(
-        request.container,
-        request.cargo_items,
-        placements,
-        item_gap_mm=request.item_gap_mm,
-    )
+    validation = _validate_request_layout(request, placements)
     return placements if validation.valid else None
 
 
@@ -5663,7 +5648,6 @@ def _placements_signature(placements: list[Placement]) -> tuple:
                 item.y_mm,
                 item.z_mm,
                 item.rotation.value,
-                item.step,
             )
             for item in placements
         )
@@ -5715,7 +5699,7 @@ def _validated_easy_candidate(
         return None
     return (
         candidate
-        if len(_expand_stacks(request, candidate, "easy")) <= max_pieces
+        if 0 <= max_pieces - len(_expand_stacks(request, candidate, "easy")) <= request.easy_max_unloaded
         else None
     )
 
@@ -5786,6 +5770,7 @@ def _pack_order_full(request: PackRequest) -> PackResponse:
         high_stacks = ai_high_stacks
         high_placements = _expand_stacks(request, high_stacks, "high_fill")
         selected_counts = Counter(item.cargo_id for item in high_placements)
+    _retain_incumbent(high_placements)
     stable_units = _build_stack_units(stable_request, dict(selected_counts), "stable")
     merged_stable = _merge_pallet_cartons(stable_request, stable_units)
     stable_blocks = (
@@ -5952,6 +5937,122 @@ def _pack_order_full(request: PackRequest) -> PackResponse:
     return PackResponse(request_id=request_id, solutions=solutions, recommended_profile=request.preferred_profile)
 
 
+def _orientation_search_variants(request: PackRequest) -> list[dict[str, Orientation]]:
+    """Return bounded one-SKU and small mixed-order orientation trials."""
+    if request.locked_placements or len(request.cargo_items) > 3:
+        return []
+    variants: list[dict[str, Orientation]] = []
+    seen: set[tuple[tuple[str, str], ...]] = set()
+
+    def add(mapping: dict[str, Orientation]) -> None:
+        key = tuple(sorted((cargo_id, orientation.value) for cargo_id, orientation in mapping.items()))
+        if key not in seen and len(variants) < 6:
+            seen.add(key)
+            variants.append(mapping)
+
+    for cargo in request.cargo_items:
+        seen_dimensions: set[tuple[int, int, int]] = set()
+        for orientation in cargo.allowed_orientations:
+            dimensions = cargo.dimensions_for(orientation)
+            if dimensions in seen_dimensions:
+                continue
+            seen_dimensions.add(dimensions)
+            add({cargo.id: orientation})
+
+    if 1 < len(request.cargo_items) <= 3:
+        choices: list[list[Orientation | None]] = []
+        for cargo in request.cargo_items:
+            unique: list[Orientation] = []
+            dimensions_seen: set[tuple[int, int, int]] = set()
+            for orientation in cargo.allowed_orientations:
+                dimensions = cargo.dimensions_for(orientation)
+                if dimensions not in dimensions_seen:
+                    dimensions_seen.add(dimensions)
+                    unique.append(orientation)
+            choices.append([None, *unique[:2]])
+        for selections in itertools.product(*choices):
+            if any(orientation is not None for orientation in selections):
+                add({
+                    cargo.id: orientation
+                    for cargo, orientation in zip(request.cargo_items, selections)
+                    if orientation is not None
+                })
+    return variants
+
+
+def _pack_order_with_orientation_search(request: PackRequest) -> PackResponse:
+    requested_weight = sum(item.quantity * item.weight_g for item in request.cargo_items)
+    requested_volume = sum(
+        item.quantity * item.length_mm * item.width_mm * item.height_mm
+        for item in request.cargo_items
+    )
+    container_volume = (
+        request.container.inner_length_mm
+        * request.container.inner_width_mm
+        * request.container.inner_height_mm
+    )
+    try:
+        best_response = _pack_order_full(request)
+        baseline_error: PackingFailure | None = None
+    except PackingFailure as error:
+        if error.code not in {"LAYOUT_NOT_FEASIBLE", "MUST_LOAD_UNSATISFIED"}:
+            raise
+        best_response = None
+        baseline_error = error
+
+    if (
+        requested_weight > request.container.max_payload_g
+        or requested_volume > container_volume
+    ):
+        if best_response is None:
+            assert baseline_error is not None
+            raise baseline_error
+        return best_response
+
+    requested_pieces = sum(item.quantity for item in request.cargo_items)
+    if best_response is not None and sum(
+        solution.metrics.loaded_pieces for solution in best_response.solutions
+    ) == requested_pieces * len(PROFILE_NAMES):
+        return best_response
+
+    def score(response: PackResponse) -> tuple[float, ...]:
+        counts = [solution.metrics.loaded_pieces for solution in response.solutions]
+        return (
+            float(min(counts)),
+            float(sum(counts)),
+            sum(solution.metrics.volume_utilization_pct for solution in response.solutions),
+        )
+
+    best_score = score(best_response) if best_response is not None else None
+    try:
+        for orientations in _orientation_search_variants(request):
+            _check_packing_budget()
+            hint = dict(request.ai_layout_hint or {})
+            existing = hint.get("orientations")
+            merged = dict(existing) if isinstance(existing, dict) else {}
+            merged.update({cargo_id: orientation.value for cargo_id, orientation in orientations.items()})
+            hint["orientations"] = merged
+            candidate_request = request.model_copy(update={"ai_layout_hint": hint})
+            try:
+                candidate = _pack_order_full(candidate_request)
+            except PackingFailure:
+                continue
+            candidate_score = score(candidate)
+            if best_score is None or candidate_score > best_score:
+                best_response = candidate
+                best_score = candidate_score
+            if best_score[0] == requested_pieces:
+                break
+    except PackingBudgetExceeded:
+        if best_response is None:
+            raise
+
+    if best_response is None:
+        assert baseline_error is not None
+        raise baseline_error
+    return best_response
+
+
 def _fast_profile_candidate(
     request: PackRequest,
     profile: Literal["high_fill", "stable", "easy"],
@@ -6059,34 +6160,6 @@ def _fast_pack_order(request: PackRequest) -> PackResponse:
     return PackResponse(request_id=request_id, solutions=solutions, recommended_profile=request.preferred_profile)
 
 
-def _pack_order_with_locked_layout(request: PackRequest) -> PackResponse:
-    locked = request.locked_placements
-    c = request.container.clearance_mm
-    locked_counts = Counter(item.cargo_id for item in locked)
-    remaining_counts = {item.id: item.quantity - locked_counts[item.id] for item in request.cargo_items}
-    base = FloorRect(c, c, request.container.inner_length_mm - 2 * c - request.door_buffer_mm, request.container.inner_width_mm - 2 * c)
-    regions = [base] if base.length > 0 else []
-    gap = request.item_gap_mm
-    for item in locked:
-        _check_packing_budget()
-        regions = [part for region in regions for part in subtract_rect(region, FloorRect(item.x_mm - gap, item.y_mm - gap, item.length_mm + 2 * gap, item.width_mm + 2 * gap))]
-    remaining_payload = request.container.max_payload_g - sum(p.weight_g for p in locked)
-    remaining_request = request.model_copy(update={
-        "container": request.container.model_copy(update={"max_payload_g": remaining_payload}),
-    })
-    solutions: list[PackingSolution] = []
-    for profile in PROFILE_NAMES:
-        profile_request = _request_for_profile(remaining_request, profile)
-        units = _build_stack_units(profile_request, remaining_counts, "stable" if profile == "stable" else "high_fill")
-        units = _select_payload_units(profile_request, units, "weight" if profile == "stable" else "volume")
-        merged = _merge_pallet_cartons(profile_request, units)
-        stacks = _pack_units_in_regions(profile_request, merged, MaxRectsBssf, "weight" if profile == "stable" else "sku" if profile == "easy" else "volume", regions)
-        solution = _build_solution(request, stacks, profile, fixed_placements=locked)
-        solutions.append(solution)
-    request_id = hashlib.sha256(json.dumps(request.model_dump(mode="json"), sort_keys=True).encode("utf-8")).hexdigest()[:12]
-    return PackResponse(request_id=request_id, solutions=solutions, recommended_profile=request.preferred_profile)
-
-
 def pack_order(
     request: PackRequest,
     time_budget_seconds: float | None = None,
@@ -6097,26 +6170,35 @@ def pack_order(
         else time.monotonic() + max(0.0, time_budget_seconds)
     )
     token = _packing_deadline.set(deadline)
+    incumbent: list[Placement] = []
+    incumbent_token = _packing_incumbent.set(incumbent)
     reset_needed = True
     try:
+        from .packing_solver import enforce_easy_limit, search_layouts, shared_profile_response
+
         if time_budget_seconds is not None and time_budget_seconds <= 0:
             raise PackingBudgetExceeded
         if request.locked_placements:
-            locked_validation = validate_solution(
-                request.container,
-                [item.model_copy(update={"must_load": False}) for item in request.cargo_items],
+            locked_validation = _validate_request_layout(
+                request,
                 request.locked_placements,
-                item_gap_mm=request.item_gap_mm,
+                cargo_items=[
+                    item.model_copy(update={"must_load": False})
+                    for item in request.cargo_items
+                ],
             )
             if not locked_validation.valid:
                 first_error = locked_validation.errors[0]
                 advice = LAYOUT_ADVICE.get(first_error.code, "请调整锁定货物位置后重试")
                 raise PackingFailure("INVALID_LOCKED_LAYOUT", f"锁定布局无效：{first_error.message}", advice)
-            response = _pack_order_with_locked_layout(request)
-        else:
-            response = _pack_order_full(request)
-        return _explain_response(request, response, 'heuristic')
+        response = search_layouts(request)
+        status = 'budget_fallback' if deadline is not None and time.monotonic() >= deadline else 'heuristic'
+        return _explain_response(request, response, status)
     except PackingBudgetExceeded:
+        if incumbent:
+            _packing_deadline.reset(token)
+            reset_needed = False
+            return _explain_response(request, shared_profile_response(request, incumbent), 'budget_fallback')
         if request.locked_placements:
             raise PackingFailure(
                 "LOCKED_RECALCULATION_TIMEOUT",
@@ -6125,23 +6207,21 @@ def pack_order(
             )
         _packing_deadline.reset(token)
         reset_needed = False
-        return _explain_response(request, _fast_pack_order(request), 'budget_fallback')
+        return _explain_response(request, enforce_easy_limit(request, _fast_pack_order(request)), 'budget_fallback')
     finally:
+        _packing_incumbent.reset(incumbent_token)
         if reset_needed:
             _packing_deadline.reset(token)
 
 
 def _explain_response(request, response, status):
-    from .layout_diagnostics import GOALS, explain_solutions
+    from .layout_diagnostics import explain_solutions
     from .layout_refinement import refine_rows
     if status != 'budget_fallback':
         response.solutions = [refine_rows(request, solution) for solution in response.solutions]
-        for index, solution in enumerate(response.solutions):
-            solution.identical_to = next((old.profile for old in response.solutions[:index]
-                if _layout_signature(solution)==_layout_signature(old)),None)
+    for index, solution in enumerate(response.solutions):
+        solution.identical_to = next((old.profile for old in response.solutions[:index]
+            if _layout_signature(solution)==_layout_signature(old)),None)
     explain_solutions(request, response.solutions, status)
-    response.recommendation_reason = (
-        f'按本次选择目标推荐：{GOALS[response.recommended_profile]}。'
-        '推荐不代表所有指标最优，请同时查看未满足目标和方案取舍。'
-    )
+    response.recommended_profile, response.recommendation_reason = recommend(request, response.solutions)
     return response

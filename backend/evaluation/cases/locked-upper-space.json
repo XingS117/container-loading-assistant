@@ -1,0 +1,16 @@
+{
+  "id": "locked-upper-space",
+  "source": {"kind": "synthetic", "evidence": "A locked floor carton occupies the full clearance-adjusted base and leaves room above it.", "limitations": ["Test weights and packaging capacity."]},
+  "acceptance": "unreviewed",
+  "request": {
+    "container": {"id": "c", "name": "c", "inner_length_mm": 1020, "inner_width_mm": 1020, "inner_height_mm": 1500, "door_width_mm": 1020, "door_height_mm": 1500, "max_payload_g": 130000, "clearance_mm": 10},
+    "item_gap_mm": 20,
+    "cargo_items": [
+      {"id": "base", "sku": "base", "name": "base", "kind": "carton", "length_mm": 1000, "width_mm": 1000, "height_mm": 1000, "weight_g": 100000, "quantity": 1, "allowed_orientations": ["LWH"], "max_layers": 2, "max_top_load_g": 30000},
+      {"id": "top", "sku": "top", "name": "top", "kind": "carton", "length_mm": 1000, "width_mm": 450, "height_mm": 480, "weight_g": 15000, "quantity": 2, "allowed_orientations": ["LWH"], "fragile": true}
+    ],
+    "locked_placements": [
+      {"id": "fixed-base", "cargo_id": "base", "instance_index": 0, "x_mm": 10, "y_mm": 10, "z_mm": 10, "length_mm": 1000, "width_mm": 1000, "height_mm": 1000, "rotation": "LWH", "weight_g": 100000, "step": 1}
+    ]
+  }
+}

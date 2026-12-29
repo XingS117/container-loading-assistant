@@ -1,4 +1,4 @@
-import { buildLoadingWorksheet, orientationLabel } from './loadingWorksheet';
+import { buildLoadingWorksheet, loadingSequenceFromUnload, orientationLabel } from './loadingWorksheet';
 import { createCargo } from './cargo';
 import type { Placement } from '../types';
 
@@ -46,4 +46,19 @@ test('flags missing and late support instead of presenting them as executable', 
 test('handles empty layouts and missing cargo data explicitly', () => {
   expect(buildLoadingWorksheet([], [cargo], 0)).toEqual([]);
   expect(buildLoadingWorksheet([base], [], 10)[0].issues.join(' ')).toContain('资料');
+});
+
+test('uses the validated loading sequence for rows sharing a step', () => {
+  const upper = { ...base, id: 'a-2', instance_index: 2, x_mm: 700, z_mm: 410 };
+  const rows = buildLoadingWorksheet([upper, base], [cargo], 10, ['a-0', 'a-2']);
+  expect(rows.map(row => row.placement.id)).toEqual(['a-0', 'a-2']);
+});
+
+test('derives a compatible loading sequence for saved layouts without the new field', () => {
+  const placements = [
+    { ...base, id: 'base-0', step: 1 }, { ...base, id: 'base-1', step: 1 },
+    { ...base, id: 'upper-1', step: 2 }, { ...base, id: 'upper-0', step: 2 },
+  ];
+  expect(loadingSequenceFromUnload(placements, ['upper-1', 'base-1', 'upper-0', 'base-0']))
+    .toEqual(['base-0', 'base-1', 'upper-0', 'upper-1']);
 });

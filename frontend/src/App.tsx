@@ -13,6 +13,7 @@ import { loadAIConfig, saveAIConfig } from "./lib/aiConfig";
 import { createCargo, validateCargo, validateCargoIssues, validateCalculationSettings } from "./lib/cargo";
 import { cloneCargoPreset, COMMON_CARGO_PRESETS } from "./lib/cargoPresets";
 import { downloadCargoTemplate, readCargoExcelReport, type ExcelReport } from "./lib/excel";
+import { inspectCargoText } from "./lib/excel";
 import { trackAnalyticsEvent } from "./lib/analytics";
 import { loadSavedOrders, saveOrder, deleteSavedOrder, updateSavedSelection, type SavedOrder, type SavedWorkspace } from "./lib/orderHistory";
 import type { AIModelConfig, CargoInput, CargoPreset, ContainerSpec, PackResponse, SolutionProfile } from "./types";
@@ -25,6 +26,8 @@ interface Draft {
   cargoItems: CargoInput[];
   itemGapCm: number;
   clearanceCm: number;
+  forceDoorBuffer?: boolean;
+  easyMaxUnloaded?: number;
   activeSavedId?: string | null;
   orderName?: string;
   preferredProfile?: SolutionProfile;
@@ -52,6 +55,8 @@ export default function App() {
   const [cargoItems, setCargoItems] = useState<CargoInput[]>(draft.cargoItems?.length ? draft.cargoItems : [createCargo("SKU-001")]);
   const [itemGapCm, setItemGapCm] = useState(draft.itemGapCm ?? 0);
   const [clearanceCm, setClearanceCm] = useState(draft.clearanceCm ?? 0);
+  const [forceDoorBuffer, setForceDoorBuffer] = useState(draft.forceDoorBuffer ?? false);
+  const [easyMaxUnloaded, setEasyMaxUnloaded] = useState(draft.easyMaxUnloaded ?? 0);
   const [preferredProfile, setPreferredProfile] = useState<SolutionProfile>(draft.preferredProfile ?? "high_fill");
   const [orderName, setOrderName] = useState(boot.restored?.name ?? boot.draft.orderName ?? `订单 ${new Date().toLocaleDateString('zh-CN')}`);
   const [activeSavedId, setActiveSavedId] = useState<string | null>(boot.restored?.id ?? null);
@@ -70,6 +75,8 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [savedOrders, setSavedOrders] = useState(() => loadSavedOrders());
   const [importReport, setImportReport] = useState<ExcelReport | null>(null);
+  const [textImport, setTextImport] = useState("");
+  const [textImportReport, setTextImportReport] = useState<ExcelReport | null>(null);
   const [importing, setImporting] = useState(false);
   const [exampleLoaded, setExampleLoaded] = useState(false);
   const inputFlow = useRef({id:crypto.randomUUID(),opened:false,completed:false});
@@ -105,14 +112,14 @@ export default function App() {
 
   useEffect(() => {
     if (!container) return;
-    const nextDraft: Draft = { containerId: container.id, container, cargoItems, itemGapCm, clearanceCm, activeSavedId, orderName, preferredProfile, isExample };
+    const nextDraft: Draft = { containerId: container.id, container, cargoItems, itemGapCm, clearanceCm, forceDoorBuffer, easyMaxUnloaded, activeSavedId, orderName, preferredProfile, isExample };
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(nextDraft)); setDraftError(''); }
     catch { setDraftError('草稿及自动恢复位置未保存，请释放本机空间；当前页面仍可使用。'); }
-  }, [container, cargoItems, itemGapCm, clearanceCm, activeSavedId, orderName, preferredProfile, isExample]);
+  }, [container, cargoItems, itemGapCm, clearanceCm, forceDoorBuffer, easyMaxUnloaded, activeSavedId, orderName, preferredProfile, isExample]);
 
   const persistOrder = (nextContainer: ContainerSpec, nextResult: PackResponse | undefined, nextWorkspace: SavedWorkspace | undefined, source: SavedOrder['source']) => {
     try {
-      const saved = saveOrder({name:orderName.trim() || '未命名订单',container:nextContainer,cargoItems,itemGapCm,clearanceCm,preferredProfile,response:nextResult,workspace:nextWorkspace,source});
+      const saved = saveOrder({name:orderName.trim() || '未命名订单',container:nextContainer,cargoItems,itemGapCm,clearanceCm,forceDoorBuffer,easyMaxUnloaded,preferredProfile,response:nextResult,workspace:nextWorkspace,source});
       setSavedOrders(loadSavedOrders());
       setActiveSavedId(nextResult ? saved.id : null);
       setHistoryMessage(`已保存到本机 · ${new Date(saved.savedAt).toLocaleTimeString('zh-CN')} · ${nextResult ? '完整方案版本' : '输入清单'}`);
@@ -155,10 +162,14 @@ export default function App() {
     trackAnalyticsEvent("pack_calculation_started", { ...context, mode, cargo_types: cargoItems.length, pieces: cargoItems.reduce((sum, item) => sum + item.quantity, 0), preferred_profile: preferredProfile });
     try {
       const requestContainer = { ...nextContainer, clearance_mm: Math.round(clearanceCm * 10) };
-      const nextResult = {...await packOrder(requestContainer, cargoItems, itemGapCm, aiConfig, preferredProfile, lockedPlacements, phase => {if(phase!=='reading')lastPhase=phase;setProgress({phase, startedAt});}),analytics_attempt_id:attemptId,analytics_input_id:context.input_id,analytics_is_example:isExample};
+      const nextResult = {...await packOrder(requestContainer, cargoItems, itemGapCm, aiConfig, preferredProfile, lockedPlacements, phase => {if(phase!=='reading')lastPhase=phase;setProgress({phase, startedAt});}, forceDoorBuffer, easyMaxUnloaded),analytics_attempt_id:attemptId,analytics_input_id:context.input_id,analytics_is_example:isExample};
       if (!nextResult.solutions.length) throw new CalculationError('服务未返回装柜方案，清单和原方案已保留，请稍后重试。', 'service', 'EMPTY_SOLUTIONS');
       setContainer(requestContainer);
-      const nextWorkspace: SavedWorkspace = {selectedProfile:recommendProfile(nextResult),solutionOverrides:{},lockedCargoIds:[]};
+      const preservedLocks = mode === 'recalculate' && workspace ? {
+        lockedCargoIds: workspace.lockedCargoIds.filter(id => nextResult.solutions.some(solution => solution.placements.some(placement => placement.cargo_id === id))),
+        lockedPlacementIds: (workspace.lockedPlacementIds ?? []).filter(id => nextResult.solutions.some(solution => solution.placements.some(placement => placement.id === id))),
+      } : {lockedCargoIds: [], lockedPlacementIds: []};
+      const nextWorkspace: SavedWorkspace = {selectedProfile:recommendProfile(nextResult),solutionOverrides:{},...preservedLocks};
       setWorkspace(nextWorkspace);
       setWorkspaceKey(key => key + 1);
       setResult(nextResult);
@@ -216,6 +227,7 @@ export default function App() {
     const example = COMMON_CARGO_PRESETS.find(p => p.id === 'common-abc');
     if (!example || !loadPreset(example)) return;
     setItemGapCm(0); setClearanceCm(0); setPreferredProfile('stable');
+    setForceDoorBuffer(false);
     setOrderName('ABC 测试示例'); setExampleLoaded(true); setImportReport(null); setCalculationFailed(false);
   };
 
@@ -227,6 +239,7 @@ export default function App() {
     setContainer(presets[0] ?? null);
     setItemGapCm(0);
     setClearanceCm(0);
+    setForceDoorBuffer(false);
     setError(null);
   };
 
@@ -236,10 +249,11 @@ export default function App() {
   };
 
   const restoreOrder = (order: SavedOrder, copy: boolean) => {
+    setEasyMaxUnloaded(order.easyMaxUnloaded ?? 0);
     setIsExample(order.response?.analytics_is_example ?? false);
     setRestoredResult(!copy && Boolean(order.response)); setExampleLoaded(false);
     setContainer(order.container); setCargoItems(order.cargoItems); setItemGapCm(order.itemGapCm); setClearanceCm(order.clearanceCm);
-    setPreferredProfile(order.preferredProfile ?? 'high_fill'); setOrderName(copy ? `${order.name} 副本` : order.name);
+    setPreferredProfile(order.preferredProfile ?? 'high_fill'); setForceDoorBuffer(order.forceDoorBuffer ?? false); setOrderName(copy ? `${order.name} 副本` : order.name);
     setResult(copy ? null : order.response ?? null); setWorkspace(copy ? undefined : order.workspace); setWorkspaceKey(key => key + 1);
     setActiveSavedId(!copy && order.response ? order.id : null); setError(null); setCalculationFailed(false); setImportReport(null);
     setHistoryMessage(copy ? '已复制输入为新订单，原版本保留；请重新计算。' : order.response ? '已恢复完整历史方案，未按当前规则重新复核。' : '已恢复历史输入清单。');
@@ -256,7 +270,12 @@ export default function App() {
   const historyPanel = <OrderHistory orders={savedOrders} name={orderName} onNameChange={setOrderName} onSave={saveCurrentOrder} onRestore={restoreOrder} onDelete={removeOrder} hasResult={Boolean(result)} message={[historyMessage,draftError].filter(Boolean).join(' ')} />;
 
   if (result && container) {
-    return <><fieldset className="calculation-fields" disabled={loading} aria-busy={loading}><SolutionWorkspace key={workspaceKey} response={result} container={container} presets={presets} cargoItems={cargoItems} itemGapCm={itemGapCm} initialWorkspace={workspace} restored={restoredResult} onWorkspaceChange={workspaceChanged} historyPanel={historyPanel} onBack={() => { trackAnalyticsEvent("pack_edit_input",{attempt_id:result.analytics_attempt_id ?? 'legacy',is_example:isExample}); setResult(null); setActiveSavedId(null); setWorkspace(undefined); setCalculationFailed(false); }} onRecalculate={calculateFor} recalculating={loading} /></fieldset>{progress && <CalculationProgress {...progress} />}</>;
+    const createContinuation = (solution: import("./types").PackingSolution) => {
+      const remaining = cargoItems.map(cargo => ({ ...cargo, quantity: solution.unloaded_counts[cargo.id] ?? 0 })).filter(cargo => cargo.quantity > 0);
+      if (!remaining.length) return;
+      setCargoItems(remaining); setOrderName(orderName + ' · 续装'); setResult(null); setActiveSavedId(null); setWorkspace(undefined); setIsExample(false); setHistoryMessage('已生成续装清单，请选择柜型后重新计算。');
+    };
+    return <><fieldset className="calculation-fields" disabled={loading} aria-busy={loading}><SolutionWorkspace key={workspaceKey} response={result} container={container} presets={presets} cargoItems={cargoItems} itemGapCm={itemGapCm} forceDoorBuffer={forceDoorBuffer} initialWorkspace={workspace} restored={restoredResult} onWorkspaceChange={workspaceChanged} onCreateContinuation={createContinuation} historyPanel={historyPanel} onBack={() => { trackAnalyticsEvent("pack_edit_input",{attempt_id:result.analytics_attempt_id ?? 'legacy',is_example:isExample}); setResult(null); setActiveSavedId(null); setWorkspace(undefined); setCalculationFailed(false); }} onRecalculate={calculateFor} recalculating={loading} /></fieldset>{progress && <CalculationProgress {...progress} />}</>;
   }
 
   if (showModelSettings) {
@@ -288,7 +307,7 @@ export default function App() {
           <button type="button" className="primary-outline-button" disabled={!presets.some(p=>p.id==='40hq')} onClick={loadExample}>载入完整示例</button>
           {exampleLoaded && <p className="example-note" role="status">已载入用户测试案例：ZT1 150 kg、ZT2 280 kg、ZT3 400 kg。顶部承重 500 kg、最多两层等为示例假设，不代表真实发货或包装认证，请在实际使用前核实。</p>}
         </section>
-        <ContainerPicker presets={presets} selected={container} onSelect={setContainer} />
+        <ContainerPicker presets={presets} selected={container} onSelect={setContainer} cargoItems={cargoItems} />
         {historyPanel}
         <CargoTable
           rows={cargoItems}
@@ -323,6 +342,13 @@ export default function App() {
           </>}
           <button className="text-button" onClick={() => setImportReport(null)}>关闭报告</button>
         </section>}
+        <section className="text-import-panel no-print" aria-label="粘贴或文字录入货物">
+          <div className="section-heading"><div><span className="step-index">02</span><h2>快速粘贴货物</h2></div><span className="section-note">支持 Excel 单元格粘贴或一行一件文字描述</span></div>
+          <textarea aria-label="粘贴货物清单" value={textImport} onChange={event => { setTextImport(event.target.value); setTextImportReport(null); }} placeholder="从 Excel 复制几行直接粘贴，或输入：SKU-A 60×40×30 cm，18 kg，100 件，散箱" />
+          <div className="text-import-actions"><button type="button" className="primary-outline-button" onClick={() => setTextImportReport(inspectCargoText(textImport))}>识别清单</button>{textImportReport && <span role="status">{textImportReport.issues.length ? `发现 ${textImportReport.issues.length} 项问题` : `识别 ${textImportReport.rows.length} 种货物，共 ${textImportReport.rows.reduce((sum, row) => sum + row.quantity, 0)} 件`}</span>}{textImportReport && !textImportReport.issues.length && <button type="button" className="primary-outline-button" onClick={() => { setCargoItems(textImportReport.rows.map((row, index) => ({ ...row, id: `cargo_text_${Date.now()}_${index}` }))); setTextImport(""); setTextImportReport(null); setIsExample(false); setResult(null); }}>应用识别结果</button>}</div>
+          {textImportReport?.conversions.length ? <p className="import-conversion">识别说明：{textImportReport.conversions.join('；')}</p> : null}
+          {textImportReport?.issues.length ? <ul className="import-issues">{textImportReport.issues.map((issue, index) => <li key={index}>第 {issue.row} 行：{issue.message}</li>)}</ul> : null}
+        </section>
 
         <section className="section-block settings-block" aria-labelledby="settings-heading">
           <div className="section-heading"><div><span className="step-index">03</span><h2 id="settings-heading">计算设置</h2></div></div>
@@ -334,6 +360,8 @@ export default function App() {
             </select></label>
             <label><span>货物间隙</span><span className="unit-input"><input type="number" min="0" step="0.1" value={itemGapCm} onChange={(event) => setItemGapCm(Number(event.target.value))} /><i>cm</i></span></label>
             <label><span>柜体安全边距</span><span className="unit-input"><input type="number" min="0" step="0.1" value={clearanceCm} onChange={(event) => setClearanceCm(Number(event.target.value))} /><i>cm</i></span></label>
+            <label title="相对装载率优先方案允许少装的非必装货物件数，0 表示保持相同货物"><span>易操作允许少装</span><span className="unit-input"><input aria-label="易操作允许少装件数" type="number" min="0" max="5000" step="1" value={easyMaxUnloaded} onChange={(event) => setEasyMaxUnloaded(Math.max(0, Math.min(5000, Math.trunc(Number(event.target.value)))))} /><i>件</i></span></label>
+            <label title="关闭时 30 cm 为软目标；放不下时算法可以使用该空间，并在方案中提示实际余量"><span>门端预留</span><span className="unit-input"><input type="checkbox" aria-label="强制保留 30 cm 门端空间" checked={forceDoorBuffer} onChange={(event) => setForceDoorBuffer(event.target.checked)} /><i>强制保留 30 cm（默认软目标）</i></span></label>
             <div className="setting-summary"><FileSpreadsheet size={18} /><span>尺寸按厘米录入，计算时使用整数毫米<br />{aiConfig.apiKey.trim() ? `AI 策略：${aiConfig.model}` : "未配置 AI 时使用本地算法"}</span></div>
           </div>
         </section>

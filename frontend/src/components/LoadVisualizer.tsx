@@ -6,7 +6,8 @@ import { TransformControls } from "three/examples/jsm/controls/TransformControls
 
 import type { CargoInput, ContainerSpec, PackingSolution, Placement, Zone, LayoutRegion } from "../types";
 
-type ViewMode = "3d" | "top" | "side" | "door" | "layers";
+type ViewMode = "3d" | "top" | "side" | "door" | "layers" | "weight";
+const VIEW_LABELS: Record<ViewMode, string> = { '3d': '3D', top: '俯视', side: '侧视', door: '柜门', layers: '分层', weight: '重量热力' };
 
 interface Props {
   focusedRegion?: LayoutRegion | null;
@@ -17,6 +18,7 @@ interface Props {
   onSelectCargo?: (cargoId: string | null) => void;
   onSnapshot?: (dataUrl: string) => void;
   lockedCargoIds?: Set<string>;
+  lockedPlacementIds?: Set<string>;
   onToggleLockCargo?: (cargoId: string) => void;
   onRotateCargo?: (cargoId: string) => void;
   onSwapCargo?: (cargoId: string) => void;
@@ -43,7 +45,7 @@ interface MeshGroup {
   matrices: THREE.Matrix4[];
 }
 
-function ThreeScene({ container, placements, visibleStep, colors, selectedCargoId, onSelectCargo, onSnapshot, onUnavailable, selectedPlacementId, onSelectPlacement, onMovePlacement, editing, lockedCargoIds, invalidPlacementIds, previewMove }: {
+function ThreeScene({ container, placements, visibleStep, colors, selectedCargoId, onSelectCargo, onSnapshot, onUnavailable, selectedPlacementId, onSelectPlacement, onMovePlacement, editing, lockedCargoIds, lockedPlacementIds, invalidPlacementIds, previewMove }: {
   container: ContainerSpec;
   placements: Placement[];
   visibleStep: number;
@@ -57,6 +59,7 @@ function ThreeScene({ container, placements, visibleStep, colors, selectedCargoI
   onMovePlacement?: Props["onMovePlacement"];
   editing?: boolean;
   lockedCargoIds?: Set<string>;
+  lockedPlacementIds?: Set<string>;
   invalidPlacementIds?: string[];
   previewMove?: Props['previewMove'];
 }) {
@@ -66,8 +69,8 @@ function ThreeScene({ container, placements, visibleStep, colors, selectedCargoI
   const onSelectRef = useRef(onSelectCargo);
   const onSnapshotRef = useRef(onSnapshot);
   const onUnavailableRef = useRef(onUnavailable);
-  const editRef = useRef({ selectedPlacementId, onSelectPlacement, onMovePlacement, editing, lockedCargoIds, invalidPlacementIds, previewMove });
-  editRef.current = { selectedPlacementId, onSelectPlacement, onMovePlacement, editing, lockedCargoIds, invalidPlacementIds, previewMove };
+  const editRef = useRef({ selectedPlacementId, onSelectPlacement, onMovePlacement, editing, lockedCargoIds, lockedPlacementIds, invalidPlacementIds, previewMove });
+  editRef.current = { selectedPlacementId, onSelectPlacement, onMovePlacement, editing, lockedCargoIds, lockedPlacementIds, invalidPlacementIds, previewMove };
   const transformRef = useRef<{ control: TransformControls; proxy: THREE.Mesh; scale: number } | null>(null);
   const viewRef = useRef<{ position: THREE.Vector3; target: THREE.Vector3 } | null>(null);
 
@@ -299,7 +302,7 @@ function ThreeScene({ container, placements, visibleStep, colors, selectedCargoI
       const hit = raycaster.intersectObjects(cargoMeshes)[0];
       const group = groupsRef.current.find(g => g.mesh === hit?.object);
       const item = group && hit.instanceId !== undefined ? group.placements[hit.instanceId] : undefined;
-      if (!item || editRef.current.lockedCargoIds?.has(item.cargo_id)) return;
+      if (!item || editRef.current.lockedCargoIds?.has(item.cargo_id) || editRef.current.lockedPlacementIds?.has(item.id)) return;
       event.stopImmediatePropagation();
       editRef.current.onSelectPlacement?.(item.id);
       directDrag = { item, origin: hit.point.clone(), plane: new THREE.Plane(new THREE.Vector3(0, 1, 0), -hit.point.y),
@@ -454,7 +457,7 @@ function ThreeScene({ container, placements, visibleStep, colors, selectedCargoI
   return <div className="three-scene" ref={hostRef} />;
 }
 
-export function StaticLayout({ mode, container, placements, zones, cargoItems, selectedCargoId, onSelectCargo, onMovePlacement, testId = "layout-svg", compact, onSelectPlacement, selectedPlacementId, lockedCargoIds, invalidPlacementIds, previewMove, focusedRegion }: {
+export function StaticLayout({ mode, container, placements, zones, cargoItems, selectedCargoId, onSelectCargo, onMovePlacement, testId = "layout-svg", compact, onSelectPlacement, selectedPlacementId, lockedCargoIds, lockedPlacementIds, invalidPlacementIds, previewMove, focusedRegion, renderAll = false }: {
   focusedRegion?: LayoutRegion | null;
   mode: Exclude<ViewMode, "3d">;
   container: ContainerSpec;
@@ -469,14 +472,18 @@ export function StaticLayout({ mode, container, placements, zones, cargoItems, s
   onSelectPlacement?: Props["onSelectPlacement"];
   selectedPlacementId?: string | null;
   lockedCargoIds?: Set<string>;
+  lockedPlacementIds?: Set<string>;
   invalidPlacementIds?: string[];
   previewMove?: Props['previewMove'];
+  renderAll?: boolean;
 }) {
   const drag = useRef<{ id: string; x: number; y: number; clientX: number; clientY: number } | null>(null);
   const [preview, setPreview] = useState<{ id: string; dx: number; dy: number } | null>(null);
   const colors = cargoColorMap(cargoItems);
+  const renderPlacements = !renderAll && placements.length > 1200 ? placements.slice(0, 1200) : placements;
   const cargoById = Object.fromEntries(cargoItems.map((cargo) => [cargo.id, cargo]));
-  const isTop = mode === "top" || mode === "layers";
+  const isTop = mode === "top" || mode === "layers" || mode === "weight";
+  const maximumLoad = renderPlacements.reduce((maximum, piece) => Math.max(maximum, piece.weight_g * 1_000_000 / Math.max(1, piece.length_mm * piece.width_mm)), 0);
   const totalWidth = isTop ? container.inner_length_mm : mode === "side" ? container.inner_length_mm : container.inner_width_mm;
   const totalHeight = isTop ? container.inner_width_mm : container.inner_height_mm;
   const fontSize = Math.max(totalWidth, totalHeight) / 42;
@@ -485,9 +492,9 @@ export function StaticLayout({ mode, container, placements, zones, cargoItems, s
     .filter((zone) => mode !== "layers" || zoneKeys.has(`${zone.cargo_id}:${zone.step}`));
   const showZones = visibleZones.length > 0 && visibleZones.length <= 30;
   return (
-    <svg className="layout-svg" viewBox={`0 0 ${totalWidth} ${totalHeight}`} role="img" aria-label={`${mode} 装柜布局图`} data-testid={testId} data-visible-count={placements.length}>
+<svg className="layout-svg" viewBox={`0 0 ${totalWidth} ${totalHeight}`} role="img" aria-label={`${VIEW_LABELS[mode]} 装柜布局图`} data-testid={testId} data-visible-count={placements.length}>
       <rect width={totalWidth} height={totalHeight} fill="#f4f6f3" stroke="#59665f" strokeWidth={Math.max(totalWidth, totalHeight) / 300} />
-      {placements.map((placement) => {
+      {renderPlacements.map((placement) => {
         const x = mode === "door" ? placement.y_mm : placement.x_mm;
         const y = isTop
           ? placement.y_mm
@@ -499,7 +506,7 @@ export function StaticLayout({ mode, container, placements, zones, cargoItems, s
             <g key={placement.id} onClick={() => onSelectPlacement ? onSelectPlacement(placement.id) : onSelectCargo?.(placement.cargo_id)}
               transform={preview?.id === placement.id ? `translate(${preview.dx} ${preview.dy})` : undefined}
               onPointerDown={event => {
-                if (!onMovePlacement || compact || mode !== "top" || lockedCargoIds?.has(placement.cargo_id)) return;
+                if (!onMovePlacement || compact || mode !== "top" || lockedCargoIds?.has(placement.cargo_id) || lockedPlacementIds?.has(placement.id)) return;
                 const svg = event.currentTarget.ownerSVGElement;
                 const matrix = svg?.getScreenCTM();
                 if (!svg || !matrix) return;
@@ -531,7 +538,7 @@ export function StaticLayout({ mode, container, placements, zones, cargoItems, s
                 if (origin?.id === placement.id && preview?.id === placement.id && Math.hypot(event.clientX - origin.clientX, event.clientY - origin.clientY) > 4) onMovePlacement?.(placement.id, placement.x_mm + preview.dx, placement.y_mm + preview.dy);
                 drag.current = null; setPreview(null);
               }} className="layout-item" opacity={dimmed ? 0.2 : 1}>
-            <rect x={x} y={y} width={width} height={height} fill={invalidPlacementIds?.includes(placement.id) ? "#dc463d" : colors[placement.cargo_id] ?? "#7b8680"} stroke={selectedPlacementId === placement.id ? "#f0b22b" : "#173029"} strokeWidth={Math.max(totalWidth, totalHeight) / (selectedPlacementId === placement.id ? 220 : 850)} />
+            <rect x={x} y={y} width={width} height={height} fill={invalidPlacementIds?.includes(placement.id) ? "#dc463d" : mode === 'weight' ? heatColor(placement.weight_g * 1_000_000 / Math.max(1, placement.length_mm * placement.width_mm), maximumLoad) : colors[placement.cargo_id] ?? "#7b8680"} stroke={selectedPlacementId === placement.id ? "#f0b22b" : lockedPlacementIds?.has(placement.id) ? "#102d47" : "#173029"} strokeWidth={Math.max(totalWidth, totalHeight) / (selectedPlacementId === placement.id ? 220 : lockedPlacementIds?.has(placement.id) ? 350 : 850)} />
             {!compact && width > fontSize * 3 && height > fontSize * 1.5 && <text x={x + width / 2} y={y + height / 2} dominantBaseline="middle" textAnchor="middle" fontSize={fontSize} fill="white">{cargoById[placement.cargo_id]?.sku ?? placement.cargo_id}</text>}
           </g>
         );
@@ -554,7 +561,15 @@ export function StaticLayout({ mode, container, placements, zones, cargoItems, s
   );
 }
 
-export function LoadVisualizer({ container, solution, cargoItems, selectedCargoId, onSelectCargo, onSnapshot, lockedCargoIds, onToggleLockCargo, onRotateCargo, onSwapCargo, swapSourceCargoId, onMovePlacement, selectedPlacementId, onSelectPlacement, editing, hideLegend, invalidPlacementIds, previewMove, focusedRegion }: Props) {
+function heatColor(loadPerArea: number, maximum: number): string {
+  const intensity = maximum > 0 ? Math.log1p(loadPerArea) / Math.log1p(maximum) : 0;
+  const red = Math.round(44 + intensity * 190);
+  const green = Math.round(112 - intensity * 72);
+  const blue = Math.round(170 - intensity * 135);
+  return 'rgb(' + red + ' ' + green + ' ' + blue + ')';
+}
+
+export function LoadVisualizer({ container, solution, cargoItems, selectedCargoId, onSelectCargo, onSnapshot, lockedCargoIds, lockedPlacementIds, onToggleLockCargo, onRotateCargo, onSwapCargo, swapSourceCargoId, onMovePlacement, selectedPlacementId, onSelectPlacement, editing, hideLegend, invalidPlacementIds, previewMove, focusedRegion }: Props) {
   const [mode, setMode] = useState<ViewMode>("3d");
   const [threeUnavailable, setThreeUnavailable] = useState(false);
   const maxStep = Math.max(1, ...solution.placements.map((item) => item.step));
@@ -566,6 +581,7 @@ export function LoadVisualizer({ container, solution, cargoItems, selectedCargoI
   const [layerIndex, setLayerIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
   const colors = useMemo(() => cargoColorMap(cargoItems), [cargoItems]);
+  const renderThreePlacements = useMemo(() => solution.placements.length > 1200 ? solution.placements.slice(0, 1200) : solution.placements, [solution.placements]);
 
   useEffect(() => { setStep(maxStep); setPlaying(false); setLayerIndex(0); }, [solution.profile, maxStep]);
   useEffect(()=>{
@@ -600,6 +616,7 @@ export function LoadVisualizer({ container, solution, cargoItems, selectedCargoI
     { id: "side", label: "侧视", icon: ScanLine },
     { id: "door", label: "柜门", icon: DoorOpen },
     { id: "layers", label: "分层", icon: Layers3 },
+    { id: "weight", label: "重量热力", icon: ScanLine },
   ];
 
   return (
@@ -615,13 +632,16 @@ export function LoadVisualizer({ container, solution, cargoItems, selectedCargoI
       </div>
 
       <div className="visual-stage">
-        {mode === "3d" && !threeUnavailable ? <ThreeScene container={container} placements={solution.placements} visibleStep={step} colors={colors} selectedCargoId={selectedCargoId} onSelectCargo={onSelectCargo} onSnapshot={onSnapshot} onUnavailable={handleThreeUnavailable} selectedPlacementId={selectedPlacementId} onSelectPlacement={onSelectPlacement} onMovePlacement={onMovePlacement} editing={editing} lockedCargoIds={lockedCargoIds} invalidPlacementIds={invalidPlacementIds} previewMove={previewMove} /> : (
+        {solution.placements.length > 1200 && <div className="visual-fallback" role="status">大订单视图已优化显示，作业单仍包含全部 {solution.placements.length} 件货物。</div>}
+        {mode === "3d" && !threeUnavailable ? <ThreeScene container={container} placements={renderThreePlacements} visibleStep={step} colors={colors} selectedCargoId={selectedCargoId} onSelectCargo={onSelectCargo} onSnapshot={onSnapshot} onUnavailable={handleThreeUnavailable} selectedPlacementId={selectedPlacementId} onSelectPlacement={onSelectPlacement} onMovePlacement={onMovePlacement} editing={editing} lockedCargoIds={lockedCargoIds} lockedPlacementIds={lockedPlacementIds} invalidPlacementIds={invalidPlacementIds} previewMove={previewMove} /> : (
           <>
             {threeUnavailable && mode === "top" && <div className="visual-fallback" role="status" aria-live="polite">当前设备不支持 3D，已自动切换为二维俯视图。</div>}
-            <StaticLayout mode={mode === "3d" ? "top" : mode} container={container} placements={visible} zones={solution.zones} cargoItems={cargoItems} selectedCargoId={selectedCargoId} onSelectCargo={onSelectCargo} onSelectPlacement={onSelectPlacement} selectedPlacementId={selectedPlacementId} lockedCargoIds={lockedCargoIds} invalidPlacementIds={invalidPlacementIds} onMovePlacement={onMovePlacement} previewMove={previewMove} focusedRegion={mode==='layers'&&layers[layerIndex]===focusedRegion?.z_mm?focusedRegion:null} />
+            <StaticLayout mode={mode === "3d" ? "top" : mode} container={container} placements={visible} zones={solution.zones} cargoItems={cargoItems} selectedCargoId={selectedCargoId} onSelectCargo={onSelectCargo} onSelectPlacement={onSelectPlacement} selectedPlacementId={selectedPlacementId} lockedCargoIds={lockedCargoIds} lockedPlacementIds={lockedPlacementIds} invalidPlacementIds={invalidPlacementIds} onMovePlacement={onMovePlacement} previewMove={previewMove} focusedRegion={mode==='layers'&&layers[layerIndex]===focusedRegion?.z_mm?focusedRegion:null} />
           </>
         )}
       </div>
+      {mode === 'weight' && <div className="weight-legend" role="status"><span>颜色表示单件底面估算载荷 kg/m²</span><i aria-label="由低到高" /></div>}
+      {solution.placements.length > 1200 && <p className="visual-render-note" role="status">3D 与俯视图显示前 1,200 件以保持响应，仓库作业单仍包含全部 {solution.placements.length} 件。</p>}
 
       {mode === "layers" && layers.length > 0 && <label className="layer-control no-print"><span>层高 {(layers[layerIndex] / 10).toFixed(1)} cm</span><input aria-label="查看层高" type="range" min="0" max={Math.max(0, layers.length - 1)} value={layerIndex} onChange={(event) => setLayerIndex(Number(event.target.value))} /></label>}
       {!hideLegend && <div className="cargo-legend no-print">

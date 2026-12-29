@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 
 import { createCargo } from "../lib/cargo";
 import { COMMON_CARGO_PRESETS } from "../lib/cargoPresets";
+import { deleteCargoLibraryEntry, loadCargoLibrary, saveCargoLibrary, type CargoLibraryEntry } from "../lib/cargoLibrary";
 import type { CargoInput, CargoPreset } from "../types";
 
 interface Props {
@@ -27,6 +28,9 @@ export function CargoTable({ rows, onChange, onLoadPreset, onImportFile, onDownl
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [numericDrafts, setNumericDrafts] = useState<Record<string, string>>({});
   const [presetOpen, setPresetOpen] = useState(false);
+  const [libraryEntries, setLibraryEntries] = useState<CargoLibraryEntry[]>(() => loadCargoLibrary());
+  const [libraryName, setLibraryName] = useState('');
+  const [libraryError, setLibraryError] = useState('');
   const update = <K extends keyof CargoInput>(index: number, key: K, value: CargoInput[K]) => {
     onChange(rows.map((row, rowIndex) => (rowIndex === index ? { ...row, [key]: value } : row)));
   };
@@ -87,6 +91,20 @@ export function CargoTable({ rows, onChange, onLoadPreset, onImportFile, onDownl
                     </button>
                 ))}
               </div>
+              <div className="preset-group cargo-library-group">
+                <strong>本机常用货物规格</strong>
+                {libraryEntries.map(entry => <div className="cargo-library-row" key={entry.id}>
+                  <button type="button" role="menuitem" onClick={() => { onLoadPreset({ id: entry.id, label: entry.name, kind: '组合', group: '本机常用货物规格', containerHint: '', description: entry.items.length + ' 种货物', items: entry.items }); setPresetOpen(false); }}>
+                    <span>{entry.name}</span><small>{entry.items.length} 种货物 · {entry.items.reduce((sum, item) => sum + item.quantity, 0)} 件</small>
+                  </button>
+                  <button type="button" aria-label={'删除规格 ' + entry.name} onClick={() => { deleteCargoLibraryEntry(entry.id); setLibraryEntries(loadCargoLibrary()); }}>删除</button>
+                </div>)}
+                <form className="cargo-library-save" onSubmit={event => { event.preventDefault(); try { saveCargoLibrary(libraryName, rows); setLibraryEntries(loadCargoLibrary()); setLibraryName(''); setLibraryError('规格已保存到当前浏览器。'); } catch (error) { setLibraryError(error instanceof Error ? error.message : '保存规格失败。'); } }}>
+                  <input aria-label="本机规格名称" maxLength={80} placeholder="给当前清单命名" value={libraryName} onChange={event => setLibraryName(event.target.value)} />
+                  <button type="submit" disabled={!rows.length}>保存当前规格</button>
+                  {libraryError && <small role="status">{libraryError}</small>}
+                </form>
+              </div>
               <div className="preset-group">
                 <strong>常用单品规格 · 只预填基本尺寸</strong>
                 {singlePresets.map((preset) => (
@@ -140,7 +158,11 @@ export function CargoTable({ rows, onChange, onLoadPreset, onImportFile, onDownl
                     : item
                 )));
               } else {
-                update(index, "kind", next);
+                onChange(rows.map((item, rowIndex) => (
+                  rowIndex === index
+                    ? { ...item, kind: next, allow_carton_on_top: false }
+                    : item
+                )));
               }
             }}>
               <option value="carton">散箱</option>
@@ -165,8 +187,16 @@ export function CargoTable({ rows, onChange, onLoadPreset, onImportFile, onDownl
             </div>
             <div className="constraint-flags cargo-field" data-label="约束">
               <label className="mini-input">卸货顺序<input type="number" min="0" aria-label={`卸货顺序 ${row.sku}`} value={numericValue(row, "unload_order")} onChange={(event) => updateNumber(index, "unload_order", event.target.value)} onBlur={() => clearNumericDraft(row.id, "unload_order")} title="数字小者先卸，后卸的货物先装进柜头（0=不指定）" /></label>
-              <label><input type="checkbox" checked={row.fragile} onChange={(event) => update(index, "fragile", event.target.checked)} />易碎</label>
+              <label><input type="checkbox" checked={row.fragile} onChange={(event) => {
+                const fragile = event.target.checked;
+                onChange(rows.map((item, rowIndex) => (
+                  rowIndex === index
+                    ? { ...item, fragile, allow_carton_on_top: fragile ? item.allow_carton_on_top : false }
+                    : item
+                )));
+              }} />易碎</label>
               <label><input type="checkbox" checked={row.must_load} onChange={(event) => update(index, "must_load", event.target.checked)} />必装</label>
+              {row.kind === "pallet" && row.fragile && <label title="只有包装和托盘经现场确认能够承受散箱重量时才勾选"><input type="checkbox" checked={Boolean(row.allow_carton_on_top)} onChange={(event) => update(index, "allow_carton_on_top", event.target.checked)} />确认顶部可放散箱</label>}
             </div>
             <button type="button" className="icon-button danger" aria-label={`删除 ${row.sku}`} title="删除货物" onClick={() => onChange(rows.filter((_, rowIndex) => rowIndex !== index))}>
               <Trash2 size={17} />

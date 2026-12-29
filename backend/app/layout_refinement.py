@@ -18,6 +18,15 @@ def refine_rows(request, solution):
     rows=[groups[x] for x in sorted(groups)]
     if not 2<=len(rows)<=24:
         return solution
+    clearance=request.container.clearance_mm
+    def floor_band_count(pieces):
+        # 同一 SKU 的底层货带是现场分区与柜门定位的锚点，重排不得把它拆成多段。
+        counts={}
+        for cargo_id in {p.cargo_id for p in pieces if p.z_mm==clearance}:
+            band_rects=[rect(p) for p in pieces if p.z_mm==clearance and p.cargo_id==cargo_id]
+            counts[cargo_id]=len(components(band_rects, request.item_gap_mm+1))
+        return counts
+    original_bands=floor_band_count(solution.placements)
     from .packing import PackingBudgetExceeded, _build_solution, _packing_deadline
     from time import monotonic
     # Refinement must not consume the time reserved for returning a safe result.
@@ -51,10 +60,19 @@ def refine_rows(request, solution):
             x+=max(p.length_mm for p in row)+request.item_gap_mm
         if max(p.x_mm+p.length_mm for p in pieces)>original_end or inversions(pieces)>original_inversions:
             continue
+        if any(floor_band_count(pieces).get(cargo_id,0)>count for cargo_id,count in original_bands.items()):
+            continue
         # Mixed-height upper cargo must retain its overall planar continuity too.
         if upper_components(pieces) > original_components:
             continue
-        if not validate_solution(request.container,request.cargo_items,pieces,item_gap_mm=request.item_gap_mm).valid:
+        if not validate_solution(
+            request.container,
+            request.cargo_items,
+            pieces,
+            item_gap_mm=request.item_gap_mm,
+            door_buffer_mm=request.door_buffer_mm,
+            force_door_buffer=request.force_door_buffer,
+        ).valid:
             continue
         try:
             candidate=_build_solution(request,[],solution.profile,fixed_placements=pieces)

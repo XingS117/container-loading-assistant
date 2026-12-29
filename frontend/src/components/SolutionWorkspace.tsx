@@ -8,6 +8,7 @@ import { SolutionAssessmentPanel } from './SolutionAssessment';
 import type { LayoutRegion } from '../types';
 import type { CargoInput, ContainerSpec, PackResponse, PackingSolution, SolutionProfile } from "../types";
 import { trackAnalyticsEvent as trackEvent } from "../lib/analytics";
+import { parseAdjustmentIntent } from "../lib/adjustmentIntent";
 import type { SavedWorkspace } from '../lib/orderHistory';
 
 interface Props {
@@ -16,9 +17,11 @@ interface Props {
   presets: ContainerSpec[];
   cargoItems: CargoInput[];
   onBack: () => void;
+  onCreateContinuation?: (solution: PackingSolution) => void;
   onRecalculate: (container: ContainerSpec, lockedPlacements?: import("../types").Placement[]) => Promise<void>;
   recalculating: boolean;
   itemGapCm?: number;
+  forceDoorBuffer?: boolean;
   initialWorkspace?: SavedWorkspace;
   onWorkspaceChange?: (workspace: SavedWorkspace, reason: 'selection' | 'adjustment' | 'restore') => void;
   historyPanel?: ReactNode;
@@ -99,7 +102,7 @@ export function recommendProfile(response: PackResponse): SolutionProfile {
   return "high_fill";
 }
 
-export function SolutionWorkspace({ response: originalResponse, container, presets, cargoItems, onBack, onRecalculate, recalculating, itemGapCm = 0, initialWorkspace, onWorkspaceChange, historyPanel, restored=false }: Props) {
+export function SolutionWorkspace({ response: originalResponse, container, presets, cargoItems, onBack, onCreateContinuation, onRecalculate, recalculating, itemGapCm = 0, forceDoorBuffer = false, initialWorkspace, onWorkspaceChange, historyPanel, restored=false }: Props) {
   const trackAnalyticsEvent=(name:string,data:Record<string,string|number|boolean>)=>trackEvent(name,{
     attempt_id:originalResponse.analytics_attempt_id ?? 'legacy',input_id:originalResponse.analytics_input_id ?? 'legacy',
     is_example:originalResponse.analytics_is_example ?? false,source:restored?'history':'current',...data,
@@ -107,11 +110,13 @@ export function SolutionWorkspace({ response: originalResponse, container, prese
   const [selectedProfile, setSelectedProfile] = useState<SolutionProfile>(() => initialWorkspace?.selectedProfile ?? recommendProfile(originalResponse));
   const [selectedCargoId, setSelectedCargoId] = useState<string | null>(null);
   const [lockedCargoIds, setLockedCargoIds] = useState<Set<string>>(new Set(initialWorkspace?.lockedCargoIds));
+  const [lockedPlacementIds, setLockedPlacementIds] = useState<Set<string>>(new Set(initialWorkspace?.lockedPlacementIds));
   const [editMessage, setEditMessage] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<"accepted" | "needs_adjustment" | null>(null);
   const [adjustmentOpen, setAdjustmentOpen] = useState(false);
   const [adjustmentTopics, setAdjustmentTopics] = useState<string[]>([]);
   const [adjustmentNote, setAdjustmentNote] = useState("");
+  const adjustmentIntent = parseAdjustmentIntent(adjustmentNote);
   const [adjustmentSubmitted, setAdjustmentSubmitted] = useState(false);
   const [snapshots, setSnapshots] = useState<Partial<Record<SolutionProfile, string>>>({});
   const [recalculateContainerId, setRecalculateContainerId] = useState(container.id);
@@ -128,7 +133,8 @@ export function SolutionWorkspace({ response: originalResponse, container, prese
     const next = {...solutionOverrides}; delete next[selectedProfile];
     setSolutionOverrides(next);
     setLockedCargoIds(new Set());
-    onWorkspaceChange?.({selectedProfile,solutionOverrides:next,lockedCargoIds:[]},'restore');
+    setLockedPlacementIds(new Set());
+    onWorkspaceChange?.({selectedProfile,solutionOverrides:next,lockedCargoIds:[],lockedPlacementIds:[]},'restore');
     setSnapshots(current => ({ ...current, [selectedProfile]: undefined }));
     setEditMessage("已恢复计算生成的原始布局");
   };
@@ -144,7 +150,7 @@ export function SolutionWorkspace({ response: originalResponse, container, prese
   ), [selected.warnings]);
   useEffect(() => {
     setSelectedProfile(initialWorkspace?.selectedProfile ?? recommendProfile(originalResponse));
-    setSolutionOverrides(initialWorkspace?.solutionOverrides ?? {}); setSnapshots({}); setLockedCargoIds(new Set(initialWorkspace?.lockedCargoIds));
+    setSolutionOverrides(initialWorkspace?.solutionOverrides ?? {}); setSnapshots({}); setLockedCargoIds(new Set(initialWorkspace?.lockedCargoIds)); setLockedPlacementIds(new Set(initialWorkspace?.lockedPlacementIds));
     setWorkbenchOpen(false); setEditMessage(null); setFeedback(null);
   }, [originalResponse]);
   const handleSnapshot = useCallback((dataUrl: string) => {
@@ -160,7 +166,7 @@ export function SolutionWorkspace({ response: originalResponse, container, prese
   const handleRecalculate = async () => {
     setRecalculateError(null);
     try {
-      const lockedPlacements = selected.placements.filter((placement) => lockedCargoIds.has(placement.cargo_id));
+      const lockedPlacements = selected.placements.filter((placement) => lockedCargoIds.has(placement.cargo_id) || lockedPlacementIds.has(placement.id));
       await onRecalculate(selectedRecalculateContainer, lockedPlacements);
     } catch (reason) {
       setRecalculateError(reason instanceof Error ? reason.message : "重算失败，请稍后重试");
@@ -169,7 +175,7 @@ export function SolutionWorkspace({ response: originalResponse, container, prese
 
   return (
     <main className="results-page">
-      {workbenchOpen && <LayoutWorkbench solution={selected} container={container} cargoItems={cargoItems} itemGapCm={itemGapCm} initialLockedCargoIds={lockedCargoIds} onClose={() => setWorkbenchOpen(false)} onApply={(nextSolution, locks) => { const next = { ...solutionOverrides, [nextSolution.profile]: nextSolution }; setSolutionOverrides(next); setLockedCargoIds(locks); onWorkspaceChange?.({selectedProfile,solutionOverrides:next,lockedCargoIds:[...locks]},'adjustment'); setSnapshots(current => ({ ...current, [nextSolution.profile]: undefined })); setWorkbenchOpen(false); setEditMessage("布局已应用，指标与安全复核结果已更新"); const before=new Map(selected.placements.map(p=>[p.id,p])); trackAnalyticsEvent("pack_layout_workbench_applied", { profile: nextSolution.profile,loaded_pieces:nextSolution.metrics.loaded_pieces,removed_pieces:Math.max(0,selected.metrics.loaded_pieces-nextSolution.metrics.loaded_pieces),moved_pieces:nextSolution.placements.filter(p=>{const old=before.get(p.id);return old&&(old.x_mm!==p.x_mm||old.y_mm!==p.y_mm||old.z_mm!==p.z_mm||old.rotation!==p.rotation);}).length }); }} />}
+{workbenchOpen && <LayoutWorkbench solution={selected} container={container} cargoItems={cargoItems} itemGapCm={itemGapCm} forceDoorBuffer={forceDoorBuffer} initialLockedCargoIds={lockedCargoIds} initialLockedPlacementIds={lockedPlacementIds} onClose={() => setWorkbenchOpen(false)} onApply={(nextSolution, locks, pieceLocks = new Set()) => { const next = { ...solutionOverrides, [nextSolution.profile]: nextSolution }; setSolutionOverrides(next); setLockedCargoIds(locks); setLockedPlacementIds(pieceLocks); onWorkspaceChange?.({selectedProfile,solutionOverrides:next,lockedCargoIds:[...locks],lockedPlacementIds:[...pieceLocks]},'adjustment'); setSnapshots(current => ({ ...current, [nextSolution.profile]: undefined })); setWorkbenchOpen(false); setEditMessage("布局已应用，指标与安全复核结果已更新"); const before=new Map(selected.placements.map(p=>[p.id,p])); trackAnalyticsEvent("pack_layout_workbench_applied", { profile: nextSolution.profile,loaded_pieces:nextSolution.metrics.loaded_pieces,removed_pieces:Math.max(0,selected.metrics.loaded_pieces-nextSolution.metrics.loaded_pieces),moved_pieces:nextSolution.placements.filter(p=>{const old=before.get(p.id);return old&&(old.x_mm!==p.x_mm||old.y_mm!==p.y_mm||old.z_mm!==p.z_mm||old.rotation!==p.rotation);}).length }); }} />}
       <header className="result-toolbar no-print">
         <button type="button" className="text-button" onClick={onBack}><ArrowLeft size={17} /> 修改货物</button>
         <div><span className="eyebrow">计算结果 · {response.request_id}</span><h1>方案比较</h1></div>
@@ -191,7 +197,7 @@ export function SolutionWorkspace({ response: originalResponse, container, prese
               ? `${solution.metrics.weight_imbalance_pct}%`
               : `${solution.metrics.loading_steps} 步`;
           return (
-            <button key={solution.profile} type="button" className={`solution-tab ${selected.profile === solution.profile ? "is-active" : ""}`} onClick={() => { trackAnalyticsEvent("pack_solution_selected", { profile: solution.profile }); setSelectedProfile(solution.profile); onWorkspaceChange?.({selectedProfile:solution.profile,solutionOverrides,lockedCargoIds:[...lockedCargoIds]},'selection'); }}>
+<button key={solution.profile} type="button" className={`solution-tab ${selected.profile === solution.profile ? "is-active" : ""}`} onClick={() => { trackAnalyticsEvent("pack_solution_selected", { profile: solution.profile }); setSelectedProfile(solution.profile); onWorkspaceChange?.({selectedProfile:solution.profile,solutionOverrides,lockedCargoIds:[...lockedCargoIds],lockedPlacementIds:[...lockedPlacementIds]},'selection'); }}>
               <span className="solution-tab-name">{profileDisplayName[solution.profile]}</span>
               <strong>{primaryValue}</strong>
               <span>{profileShortName[solution.profile]} · {solution.metrics.loaded_pieces} 件</span>
@@ -207,7 +213,16 @@ export function SolutionWorkspace({ response: originalResponse, container, prese
           <table className="comparison-table">
             <thead><tr><th>指标</th>{response.solutions.map((baseSolution) => { const solution = solutionOverrides[baseSolution.profile] ?? baseSolution; return <th key={solution.profile}>{profileDisplayName[solution.profile]}{recommended === solution.profile ? " · 推荐" : ""}</th>; })}</tr></thead>
             <tbody>
-              {(["loaded_pieces", "volume_utilization_pct", "length_imbalance_pct", "floor_largest_gap_mm", "loading_steps"] as const).map((metric, index) => <tr key={metric}><th>{["装入件数", "体积利用率", "前后偏差", "底层最大空隙", "装载步数"][index]}</th>{response.solutions.map(solution => <td key={solution.profile}>{solution.metrics[metric] ?? 0}{[" 件", "%", "%", " mm", " 步"][index]}</td>)}</tr>)}
+              {([
+                ['装入件数', (solution: PackingSolution) => solution.metrics.loaded_pieces + ' 件'],
+                ['体积利用率', (solution: PackingSolution) => solution.metrics.volume_utilization_pct + '%'],
+                ['前后 / 左右偏差', (solution: PackingSolution) => solution.metrics.length_imbalance_pct + '% / ' + solution.metrics.width_imbalance_pct + '%'],
+                ['垂直重心', (solution: PackingSolution) => (solution.metrics.center_of_gravity.z_mm / 10).toFixed(1) + ' cm'],
+                ['底层最大空隙', (solution: PackingSolution) => (solution.metrics.floor_largest_gap_mm ?? 0) + ' mm'],
+                ['装载步骤', (solution: PackingSolution) => solution.metrics.loading_steps + ' 步'],
+                ['SKU 切换', (solution: PackingSolution) => (solution.assessment?.diagnostics.sku_switches ?? '未评估') + (solution.assessment ? ' 次' : '')],
+                ['累计升高', (solution: PackingSolution) => (solution.assessment?.diagnostics.estimated_lift_distance_m ?? '未评估') + (solution.assessment ? ' m' : '')],
+              ] as const).map(([label, value]) => <tr key={label}><th>{label}</th>{response.solutions.map(solution => <td key={solution.profile}>{value(solution)}</td>)}</tr>)}
             </tbody>
           </table>
         </div>
@@ -230,6 +245,12 @@ export function SolutionWorkspace({ response: originalResponse, container, prese
             <div><span>左右偏差</span><strong>{selected.metrics.width_imbalance_pct}%</strong></div>
             {selected.metrics.floor_largest_gap_mm !== undefined && <div><span>底层最大空隙</span><strong>{selected.metrics.floor_largest_gap_mm} mm</strong></div>}
             {selected.metrics.floor_largest_transverse_gap_mm !== undefined && <div><span>底层横向断层</span><strong>{selected.metrics.floor_largest_transverse_gap_mm} mm</strong></div>}
+          </div>
+          <div className="load-summary balance-summary" aria-label="重心和分段载荷">
+            <h2>重心与载荷</h2>
+            <p>重心位置：柜长 {(selected.metrics.center_of_gravity.x_mm / 10).toFixed(1)} cm · 柜宽 {(selected.metrics.center_of_gravity.y_mm / 10).toFixed(1)} cm · 高度 {(selected.metrics.center_of_gravity.z_mm / 10).toFixed(1)} cm</p>
+            {selected.assessment?.diagnostics.longitudinal_section_load_g?.length === 3 && <p>柜头 / 中段 / 柜门侧：{selected.assessment.diagnostics.longitudinal_section_load_g.map(value => (value / 1000).toFixed(1)).join(" / ")} kg</p>}
+            {selected.assessment?.diagnostics.estimated_lift_distance_m !== undefined && <p>举升货物 {selected.assessment.diagnostics.elevated_pieces} 件 · 累计升高 {selected.assessment.diagnostics.estimated_lift_distance_m} m</p>}
           </div>
           <div className="pros-cons-grid">
             <div className="pros"><h2><CheckCircle2 size={17} /> 优点</h2>{selected.pros.map((item) => <p key={item}>{item}</p>)}</div>
@@ -269,6 +290,7 @@ export function SolutionWorkspace({ response: originalResponse, container, prese
 
       <SolutionAssessmentPanel solution={selected} baseline={response.solutions.find(s=>s.profile==='high_fill') ?? selected} onFocus={region=>{setFocusedRegion(region);setSelectedCargoId(null);}} />
 
+      {selected.metrics.loaded_pieces < cargoItems.reduce((sum, cargo) => sum + cargo.quantity, 0) && onCreateContinuation && <section className="continuation-panel no-print" aria-label="剩余货物续装"><strong>仍有货物未装入</strong><span>可以把未装数量生成一张续装订单，再选择其他柜型计算。</span><button type="button" className="primary-outline-button" onClick={() => onCreateContinuation(selected)}>生成续装订单</button></section>}
       <details className="worksheet-panel no-print" aria-label="当前方案作业单">
         <summary>仓库作业单 <span>{selected.name} · {selected.placements.length} 件 · 展开查看位置与搬运要求</span></summary>
         <LoadingWorksheet solution={selected} cargoItems={cargoItems} clearanceMm={container.clearance_mm ?? 0} />
@@ -290,6 +312,7 @@ export function SolutionWorkspace({ response: originalResponse, container, prese
           ))}
         </div>
         <textarea aria-label="补充调整要求" placeholder="例如：把深绿色货物向中间集中，数量少的货物放两侧" value={adjustmentNote} onChange={(event) => setAdjustmentNote(event.target.value)} rows={3} />
+        {adjustmentNote.trim() && <p className="adjustment-intent" role="status">识别结果：{adjustmentIntent.label}</p>}
         <div className="adjustment-actions">
           <button type="button" className="primary-outline-button" onClick={() => { setAdjustmentSubmitted(true); trackAnalyticsEvent("pack_solution_adjustment_submitted", { profile: selectedProfile, topics: adjustmentTopics.join("|") || "none", has_note: Boolean(adjustmentNote.trim()) }); }}>提交调整说明</button>
           <button type="button" className="text-button" onClick={() => setWorkbenchOpen(true)}>进入人工调整</button>
@@ -380,8 +403,8 @@ export function SolutionWorkspace({ response: originalResponse, container, prese
             {snapshots[solution.profile] && <img className="print-snapshot" src={snapshots[solution.profile]} alt={`${profileDisplayName[solution.profile]}三维装柜布局`} />}
             <h3>装柜图（俯视 · 侧视）</h3>
             <div className="print-layouts">
-              <StaticLayout mode="top" container={container} placements={solution.placements} zones={solution.zones} cargoItems={cargoItems} testId={`print-top-${solution.profile}`} compact />
-              <StaticLayout mode="side" container={container} placements={solution.placements} zones={solution.zones} cargoItems={cargoItems} testId={`print-side-${solution.profile}`} compact />
+              <StaticLayout mode="top" container={container} placements={solution.placements} zones={solution.zones} cargoItems={cargoItems} testId={`print-top-${solution.profile}`} compact renderAll />
+              <StaticLayout mode="side" container={container} placements={solution.placements} zones={solution.zones} cargoItems={cargoItems} testId={`print-side-${solution.profile}`} compact renderAll />
             </div>
             <h3>装入明细</h3>
             <table className="print-table">
@@ -428,7 +451,7 @@ export function SolutionWorkspace({ response: originalResponse, container, prese
                 {recLayers.map((layer) => (
                   <div className="print-layer" key={layer}>
                     <h4>高 {(layer / 10).toFixed(0)} cm</h4>
-                    <StaticLayout mode="layers" container={container} placements={rec.placements.filter((item) => item.z_mm === layer)} zones={rec.zones} cargoItems={cargoItems} testId={`print-layer-${layer}`} compact />
+                    <StaticLayout mode="layers" container={container} placements={rec.placements.filter((item) => item.z_mm === layer)} zones={rec.zones} cargoItems={cargoItems} testId={`print-layer-${layer}`} compact renderAll />
                   </div>
                 ))}
               </div>

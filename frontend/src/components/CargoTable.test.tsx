@@ -54,3 +54,16 @@ test('clearing dimensions invalidates the draft instead of keeping old values', 
   await userEvent.clear(screen.getByLabelText('长 A'));
   expect(onChange).toHaveBeenLastCalledWith([expect.objectContaining({length_cm:0})]);
 });
+
+test('asks for explicit confirmation before cartons may sit on a fragile pallet', async () => {
+  const onChange = vi.fn();
+  const pallet = { ...createCargo('P1'), kind: 'pallet' as const, fragile: true };
+  render(<CargoTable rows={[pallet]} onChange={onChange} />);
+
+  const confirm = screen.getByRole('checkbox', { name: '确认顶部可放散箱' });
+  expect(confirm).not.toBeChecked();
+  await userEvent.click(confirm);
+  expect(onChange).toHaveBeenLastCalledWith([
+    expect.objectContaining({ fragile: true, allow_carton_on_top: true }),
+  ]);
+});

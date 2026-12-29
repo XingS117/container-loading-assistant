@@ -36,6 +36,43 @@ def _base_intersection_area(a: Placement, b: Placement) -> int:
     return overlap_x * overlap_y
 
 
+def _stacking_issues(support, above, cargo_by_id):
+    item = cargo_by_id[support.cargo_id]
+    if item.kind == "pallet":
+        pallet_above = [other for other in above if cargo_by_id[other.cargo_id].kind == "pallet"]
+        if pallet_above and not item.stackable:
+            yield "PALLET_STACKING", "整托上方不能叠放整托（请开启该整托的“可叠”选项）", (support.id,)
+        if pallet_above:
+            spec = (item.length_mm, item.width_mm, item.height_mm, item.weight_g)
+            for other in pallet_above:
+                upper = cargo_by_id[other.cargo_id]
+                if (upper.length_mm, upper.width_mm, upper.height_mm, upper.weight_g) != spec:
+                    yield "STACKING_SPEC_MISMATCH", "只有相同规格参数的整托货物才能相互叠放", (support.id, other.id)
+            if 1 + len({other.z_mm for other in pallet_above}) > item.max_layers:
+                yield "MAX_LAYERS_EXCEEDED", "整托叠放层数超过限制", (support.id,)
+        if item.fragile and item.allow_carton_on_top is not True and len(pallet_above) < len(above):
+            yield "FRAGILE_PALLET_TOP", "易碎整托顶部未确认可承重，不能放置散箱", (support.id,)
+    else:
+        if not item.stackable:
+            yield "NON_STACKABLE", "不可叠放货物上方存在其他货物", (support.id,)
+        if item.fragile:
+            yield "FRAGILE_STACKING", "易碎货物上方存在其他货物", (support.id,)
+        if 1 + len({other.z_mm for other in above}) > item.max_layers:
+            yield "MAX_LAYERS_EXCEEDED", "货物堆叠层数超过限制", (support.id,)
+    if sum(other.weight_g for other in above) > item.max_top_load_g:
+        yield "TOP_LOAD_EXCEEDED", "货物顶部承重超过限制", (support.id,)
+
+
+def _blocks_door(deeper: Placement, doorward: Placement) -> bool:
+    return (
+        doorward.x_mm >= deeper.x_mm + deeper.length_mm
+        and deeper.y_mm < doorward.y_mm + doorward.width_mm
+        and doorward.y_mm < deeper.y_mm + deeper.width_mm
+        and deeper.z_mm < doorward.z_mm + doorward.height_mm
+        and doorward.z_mm < deeper.z_mm + deeper.height_mm
+    )
+
+
 def validate_solution(
     container: ContainerSpec,
     cargo_items: list[CargoSpec],
@@ -43,6 +80,9 @@ def validate_solution(
     item_gap_mm: int = 0,
     support_coverage_min: float = 1.0,
     overhang_ratio_max: float = 0.0,
+    door_buffer_mm: int = 0,
+    force_door_buffer: bool = False,
+    require_unload_verification: bool = True,
 ) -> ValidationResult:
     """校验装柜方案。
 
@@ -107,13 +147,25 @@ def validate_solution(
             or placed.height_mm > container.door_height_mm - 2 * c
         ):
             add("DOOR_FIT", "货物按当前朝向无法通过柜门", placed.id)
+        if (
+            force_door_buffer
+            and door_buffer_mm > 0
+            and placed.x_mm + placed.length_mm
+            > container.inner_length_mm - c - door_buffer_mm
+        ):
+            add(
+                "DOOR_BUFFER_VIOLATION",
+                f"货物进入必须保留的 {door_buffer_mm}mm 柜门操作空间",
+                placed.id,
+            )
 
     above_by_id: dict[str, list[Placement]] = defaultdict(list)
     supporters_by_id: dict[str, list[Placement]] = defaultdict(list)
     ordered_by_x = sorted(known, key=lambda placed: (placed.x_mm, placed.y_mm, placed.z_mm, placed.id))
     for index, first in enumerate(ordered_by_x):
         comparison_limit = first.x_mm + first.length_mm + item_gap_mm
-        for second in ordered_by_x[index + 1 :]:
+        for other_index in range(index + 1, len(ordered_by_x)):
+            second = ordered_by_x[other_index]
             if second.x_mm >= comparison_limit:
                 break
             if _intersects(first, second):
@@ -192,58 +244,74 @@ def validate_solution(
             add("UNSUPPORTED", "高层货物悬挑超过限制", placed.id)
 
     for support in known:
-        item = cargo_by_id[support.cargo_id]
         above = above_by_id[support.id]
-        if not above:
+        if above:
+            for code, message, ids in _stacking_issues(support, above, cargo_by_id):
+                add(code, message, *ids)
+
+    # 卸货批次必须能从柜门依次取到。上层后卸会压住先卸货物；
+    # 柜门方向后卸货物独占同一横向/高度通道时，也会挡住更深的先卸货物。
+    unload_conflicts: set[tuple[str, str]] = set()
+    for support in known:
+        support_item = cargo_by_id[support.cargo_id]
+        if support_item.unload_order <= 0:
             continue
-
-        if item.kind == "pallet":
-            pallet_above = [
-                other for other in above if cargo_by_id[other.cargo_id].kind == "pallet"
-            ]
-            if pallet_above and not item.stackable:
-                add(
-                    "PALLET_STACKING",
-                    "整托上方不能叠放整托（请开启该整托的“可叠”选项）",
-                    support.id,
-                )
-            if pallet_above:
-                support_spec = (
-                    item.length_mm,
-                    item.width_mm,
-                    item.height_mm,
-                    item.weight_g,
-                )
-                for other in pallet_above:
-                    above_item = cargo_by_id[other.cargo_id]
-                    above_spec = (
-                        above_item.length_mm,
-                        above_item.width_mm,
-                        above_item.height_mm,
-                        above_item.weight_g,
+        for upper in above_by_id[support.id]:
+            upper_item = cargo_by_id[upper.cargo_id]
+            if upper_item.unload_order > support_item.unload_order:
+                key = (support.id, upper.id)
+                if key not in unload_conflicts:
+                    unload_conflicts.add(key)
+                    add(
+                        "UNLOAD_ORDER_CONFLICT",
+                        "后卸货物压在先卸货物上方",
+                        support.id,
+                        upper.id,
                     )
-                    if above_spec != support_spec:
-                        add(
-                            "STACKING_SPEC_MISMATCH",
-                            "只有相同规格参数的整托货物才能相互叠放",
-                            support.id,
-                            other.id,
-                        )
-                # 整托叠放层数受 max_layers 约束；散箱层数由散箱自身校验（不在此限制）
-                pallet_levels = 1 + len({other.z_mm for other in pallet_above})
-                if pallet_levels > item.max_layers:
-                    add("MAX_LAYERS_EXCEEDED", "整托叠放层数超过限制", support.id)
-        else:
-            if not item.stackable:
-                add("NON_STACKABLE", "不可叠放货物上方存在其他货物", support.id)
-            if item.fragile:
-                add("FRAGILE_STACKING", "易碎货物上方存在其他货物", support.id)
-            levels = 1 + len({other.z_mm for other in above})
-            if levels > item.max_layers:
-                add("MAX_LAYERS_EXCEEDED", "货物堆叠层数超过限制", support.id)
 
-        top_load = sum(cargo_by_id[other.cargo_id].weight_g for other in above)
-        if top_load > item.max_top_load_g:
-            add("TOP_LOAD_EXCEEDED", "货物顶部承重超过限制", support.id)
+    doorward_first = sorted(
+        known,
+        key=lambda placed: (
+            -placed.x_mm,
+            placed.y_mm,
+            placed.z_mm,
+            placed.id,
+        ),
+    )
+    blockers: list[Placement] = []
+    for deeper in doorward_first:
+        deeper_item = cargo_by_id[deeper.cargo_id]
+        if deeper_item.unload_order > 0:
+            for front in blockers:
+                if front.x_mm < deeper.x_mm + deeper.length_mm:
+                    break
+                front_item = cargo_by_id[front.cargo_id]
+                if front_item.unload_order <= deeper_item.unload_order:
+                    continue
+                if _blocks_door(deeper, front):
+                    key = (deeper.id, front.id)
+                    if key not in unload_conflicts:
+                        unload_conflicts.add(key)
+                        add(
+                            "UNLOAD_ORDER_CONFLICT",
+                            "靠柜门的后卸货物挡住了更深的先卸货物",
+                            deeper.id,
+                            front.id,
+                        )
+                    break
+        blockers.append(deeper)
+
+    if not errors and len({cargo_by_id[piece.cargo_id].unload_order for piece in known} - {0}) > 1:
+        from .loading_sequence import MAX_ACCESS_PIECES, unload_dependencies
+
+        if len(known) > MAX_ACCESS_PIECES:
+            # 人工复核要求卸货顺序可验证；自动生成允许继续出方案，改由方案警告提示。
+            if require_unload_verification:
+                add(
+                    "UNLOAD_ORDER_UNVERIFIED",
+                    f"布局共有 {len(known)} 件，超过 {MAX_ACCESS_PIECES} 件的逐件直线卸货校验范围，卸货顺序未验证",
+                )
+        elif unload_dependencies(known, cargo_items) is None:
+            add("UNLOAD_ORDER_CONFLICT", "货物经支撑或柜门通道形成间接阻挡，无法按指定批次直线卸货")
 
     return ValidationResult(valid=not errors, errors=errors)

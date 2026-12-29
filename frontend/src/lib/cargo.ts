@@ -20,6 +20,7 @@ export function createCargo(sku?: string): CargoInput {
     max_layers: 5,
     max_top_load_kg: 90,
     fragile: false,
+    allow_carton_on_top: false,
     must_load: false,
     unload_order: 0,
   };

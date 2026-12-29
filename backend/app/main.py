@@ -41,7 +41,7 @@ async def lifespan(_app):
 
 app = FastAPI(title="装柜方案助手", version="0.1.0", lifespan=lifespan)
 logger = logging.getLogger("container_loading_assistant")
-MAX_REQUEST_BYTES = 1024 * 1024
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
 RATE_LIMIT_PER_MINUTE = 60
 # Leave room for the advisory AI request before local layout calculation.
 PACK_TIMEOUT_SECONDS = 45
@@ -68,7 +68,7 @@ async def request_guard(request: Request, call_next):
         if declared_length > MAX_REQUEST_BYTES:
             return JSONResponse(
                 status_code=413,
-                content={"error": {"code": "REQUEST_TOO_LARGE", "message": "请求体不能超过 1 MB"}},
+                content={"error": {"code": "REQUEST_TOO_LARGE", "message": "请求体不能超过 4 MB"}},
             )
         body = bytearray()
         async for chunk in request.stream():
@@ -76,7 +76,7 @@ async def request_guard(request: Request, call_next):
             if len(body) > MAX_REQUEST_BYTES:
                 return JSONResponse(
                     status_code=413,
-                    content={"error": {"code": "REQUEST_TOO_LARGE", "message": "请求体不能超过 1 MB"}},
+                    content={"error": {"code": "REQUEST_TOO_LARGE", "message": "请求体不能超过 4 MB"}},
                 )
         request._body = bytes(body)
         client_key = request.client.host if request.client else "unknown"

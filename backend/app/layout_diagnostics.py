@@ -2,13 +2,15 @@
 from collections import defaultdict
 
 from .models import LayoutDiagnostics, LayoutRegion, SolutionAssessment
+from .loading_sequence import MAX_ACCESS_PIECES, unload_dependencies
+from .solution_selection import explain_unloaded, longitudinal_load
 
 GOALS = {'high_fill':'优先装入件数和体积利用率', 'stable':'优先完整支撑、连续布局与重心平衡',
-         'easy':'优先连续区域、较少步骤和搬运距离，可少装非必装货物'}
+         'easy':'优先连续区域、较少步骤和搬运距离'}
 LIMITS = ('启发式方案，不保证全局最优。空白按同高度平面包围范围计算，含凹口和间隙；'
           '大空白阈值为 0.25 m²，不等于悬空或可继续装货空间。连续率为各上层平面最大相连区域面积占比的最小值。'
-          '搬运距离按每件从柜门到纵向中心往返估算，不含绕行/举升，不代表实测工时。'
-          '柜门通行尺寸为硬约束，预留操作空间为软目标，实际不足时另行提示。'
+          '搬运距离按每件从柜门到纵向中心往返估算。举升单独统计。实际工时取决于设备及行走路线。'
+          '柜门通行尺寸为硬约束，预留操作空间可设为强制限制，实际不足时另行提示。'
           '仍须现场复核包装强度、绑扎与装卸可达性。')
 
 
@@ -78,6 +80,18 @@ def diagnose_layout(request, placements):
     ordered = sorted(placements, key=lambda p: (p.step, p.x_mm, p.y_mm, p.z_mm, p.id))
     result.sku_switches = sum(a.cargo_id != b.cargo_id for a, b in zip(ordered, ordered[1:]))
     result.estimated_handling_distance_m = round(sum(2 * max(0, request.container.inner_length_mm - p.x_mm - p.length_mm / 2) for p in placements) / 1000, 2)
+    clearance = request.container.clearance_mm
+    result.estimated_lift_distance_m = round(sum(p.z_mm - clearance for p in placements) / 1000, 2)
+    result.elevated_pieces = sum(p.z_mm > clearance for p in placements)
+    result.longitudinal_section_load_g = longitudinal_load(request, placements)
+    access = unload_dependencies(placements, request.cargo_items)
+    if access is not None:
+        result.unload_sequence = [placements[index].id for index in access[0]]
+        load_rank = {index: rank for rank, index in enumerate(reversed(access[0]))}
+        result.loading_sequence = [
+            placements[index].id
+            for index in sorted(range(len(placements)), key=lambda index: (placements[index].step, load_rank[index]))
+        ]
     coverage, continuity, fragments, upper_voids = [], [], [], []
     work = 0
     for z, pieces in sorted(layers.items()):
@@ -150,7 +164,10 @@ def explain_solutions(request, solutions, status='heuristic'):
         if solution.metrics.length_imbalance_pct>10 or solution.metrics.width_imbalance_pct>10:
             unmet.append('前后或左右重心偏差仍超过 10%，需现场复核')
         if status=='budget_fallback':
-            unmet.append('深度搜索达到时间预算，当前采用已校验的快速结果，可能尚有更优布局')
+            unmet.append('搜索达到时间预算，当前保留已校验的方案，可能尚有更优布局')
+        if d.unload_sequence is None:
+            unmet.append('大订单未生成逐件直线装卸顺序，请按货区现场复核。' if len(solution.placements) > MAX_ACCESS_PIECES
+                         else '单门直线模型未找到完整装卸顺序，请复核是否需要侧向移动或临时移货。')
         missing=sum(solution.unloaded_counts.values())
         if missing:
             unmet.append(f'订单仍有 {missing} 件未装入')
@@ -158,8 +175,10 @@ def explain_solutions(request, solutions, status='heuristic'):
         if reserve<request.door_buffer_mm:
             unmet.append(f'实际柜门预留 {reserve}mm，小于目标 {request.door_buffer_mm}mm，请现场复核操作空间')
         solution.assessment=SolutionAssessment(status=status,goal=GOALS[solution.profile],diagnostics=d,
-            hard_constraints=['边界/碰撞/允许朝向','货物原尺寸及重量不变','完整支撑/叠放层数/承重','间隙/柜门通行尺寸/总载重/必装'],
+            hard_constraints=['边界/碰撞/允许朝向','货物原尺寸及重量不变','完整支撑/叠放层数/承重','间隙/柜门通行尺寸/总载重/必装','指定批次的直线卸货冲突'],
             unmet_soft_goals=unmet,limits=LIMITS)
+        solution.unloaded_reasons = explain_unloaded(request, solution.placements,
+            high.loaded_counts if high and solution.profile == 'easy' else None)
     if high is None:
         return
     for solution in solutions:

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { LoadVisualizer } from "./LoadVisualizer";
+import { LoadVisualizer, StaticLayout } from "./LoadVisualizer";
 import type { CargoInput, ContainerSpec, PackingSolution } from "../types";
 
 test('focusing a risk switches to its layer and displays its coordinate outline', () => {
@@ -82,6 +82,14 @@ test("switches from 3d to top view using the same placements", async () => {
   expect(screen.getAllByText("A-01").length).toBeGreaterThan(0);
 });
 
+test('shows normalized load-per-area heat colors in a top view', async () => {
+  render(<LoadVisualizer container={container} solution={solution} cargoItems={cargoItems} />);
+  await userEvent.click(screen.getByRole('button', { name: '重量热力' }));
+  expect(screen.getByTestId('layout-svg')).toHaveAttribute('aria-label', '重量热力 装柜布局图');
+  expect(screen.getByRole('status')).toHaveTextContent('单件底面估算载荷');
+  expect(screen.getByRole('button', { name: '重量热力' })).toHaveAttribute('aria-pressed', 'true');
+});
+
 
 test("filters layout by loading step and layer", async () => {
   render(<LoadVisualizer container={container} solution={solution} cargoItems={cargoItems} />);
@@ -123,4 +131,20 @@ test("can lock a cargo from the legend", async () => {
   render(<LoadVisualizer container={container} solution={solution} cargoItems={cargoItems} lockedCargoIds={new Set()} onToggleLockCargo={onToggleLockCargo} />);
   await userEvent.click(screen.getByRole("button", { name: "锁定 A-01" }));
   expect(onToggleLockCargo).toHaveBeenCalledWith("a");
+});
+
+test("print layout renders every placement beyond the interactive cap", () => {
+  const many = Array.from({ length: 1201 }, (_, index) => ({
+    ...solution.placements[0],
+    id: `piece-${index}`,
+    instance_index: index,
+    x_mm: index * 10,
+  }));
+  const { container: root, rerender } = render(
+    <StaticLayout mode="top" container={container} placements={many} cargoItems={cargoItems} compact />,
+  );
+  expect(root.querySelectorAll(".layout-item")).toHaveLength(1200);
+
+  rerender(<StaticLayout mode="top" container={container} placements={many} cargoItems={cargoItems} compact renderAll />);
+  expect(root.querySelectorAll(".layout-item")).toHaveLength(1201);
 });

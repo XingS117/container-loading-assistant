@@ -1,0 +1,12 @@
+{
+  "id": "mixed-carton-upper-space",
+  "source": {"kind": "synthetic", "evidence": "A heavy carton occupies the whole floor and can support four light fragile cartons.", "limitations": ["Test weights and packaging capacity."]},
+  "acceptance": "unreviewed",
+  "request": {
+    "container": {"id": "c", "name": "c", "inner_length_mm": 1000, "inner_width_mm": 1000, "inner_height_mm": 1600, "door_width_mm": 1000, "door_height_mm": 1600, "max_payload_g": 200000},
+    "cargo_items": [
+      {"id": "base", "sku": "base", "name": "base", "kind": "carton", "length_mm": 1000, "width_mm": 1000, "height_mm": 1000, "weight_g": 120000, "quantity": 1, "allowed_orientations": ["LWH"], "max_layers": 2, "max_top_load_g": 40000, "unload_order": 2},
+      {"id": "top", "sku": "top", "name": "top", "kind": "carton", "length_mm": 500, "width_mm": 500, "height_mm": 600, "weight_g": 10000, "quantity": 4, "allowed_orientations": ["LWH"], "fragile": true, "unload_order": 1}
+    ]
+  }
+}

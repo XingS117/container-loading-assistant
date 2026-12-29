@@ -251,6 +251,7 @@ def test_budget_fallback_honors_easy_zone_target_with_bounded_drop():
             boxes(id="cargo-b", quantity=2, length_mm=1000, width_mm=500, must_load=True),
             boxes(id="cargo-c", quantity=1, length_mm=1000, width_mm=500),
         ],
+        easy_max_unloaded=1,
         ai_layout_hint={
             "profiles": {
                 "easy": {"zone_order": ["cargo-a", "cargo-b"], "max_zones": 2},
@@ -266,6 +267,9 @@ def test_budget_fallback_honors_easy_zone_target_with_bounded_drop():
     assert easy.unloaded_counts["cargo-c"] == 1
     assert any("易操作方案少装 1 件" in warning for warning in easy.warnings)
     assert validate_solution(request.container, request.cargo_items, easy.placements).valid
+    default_request = request.model_copy(update={"easy_max_unloaded": 0})
+    high, _, easy = pack_order(default_request, time_budget_seconds=0).solutions
+    assert high.loaded_counts == easy.loaded_counts
 
 
 def test_ai_coordinate_candidate_replaces_only_with_a_better_valid_layout():
@@ -1252,7 +1256,10 @@ def test_stable_uses_balancing_grid_for_pallet_only_order():
     stable = response.solutions[1]
 
     assert stable.metrics.length_imbalance_pct <= 5
-    assert stable.metrics.loading_steps == 2  # SKU 块布局：每 SKU 一块一步
+    assert stable.metrics.loading_steps == 3
+    from app.validator import _blocks_door
+
+    assert all(deep.step <= near.step for deep in stable.placements for near in stable.placements if _blocks_door(deep, near))
     assert validate_solution(
         request.container,
         request.cargo_items,
@@ -1467,6 +1474,7 @@ def test_easy_may_drop_optional_cargo_for_compact_regions():
                 height_mm=500,
             ),
         ],
+        easy_max_unloaded=1,
         ai_layout_hint={
             "profiles": {
                 "easy": {"max_zones": 2},
